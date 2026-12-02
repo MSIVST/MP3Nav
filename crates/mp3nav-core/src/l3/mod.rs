@@ -1,2 +1,3 @@
 //! Layer III decoding stages.
 pub mod sideinfo;
+pub mod reservoir;
