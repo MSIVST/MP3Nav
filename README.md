@@ -21,3 +21,13 @@ optimisation level, and that a panic-free link can be proven.
 
 **Clean-room rule:** decoder code is written only from the ISO standards and the public-domain
 sources named in `spec/SPEC.md` §2. Read §2 before contributing.
+
+## Commands
+
+```
+cargo test -p mp3nav-core                 # host tests (fixtures: MP3NAV_FIXTURES)
+python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
+```
+
+Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib, ARM only, not built on host).
+Provenance of every table and algorithm: `PROVENANCE.md`.

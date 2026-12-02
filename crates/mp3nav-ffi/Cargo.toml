@@ -1,0 +1,14 @@
+[package]
+name = "mp3nav-ffi"
+description = "C ABI staticlib for mp3nav-core (ARM firmware)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+mp3nav-core = { path = "../mp3nav-core" }

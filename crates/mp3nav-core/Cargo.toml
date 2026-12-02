@@ -1,0 +1,6 @@
+[package]
+name = "mp3nav-core"
+description = "Clean-room no_std MPEG audio decoder core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true

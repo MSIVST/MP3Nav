@@ -1,0 +1,7 @@
+//! Clean-room MPEG audio decoder core (see spec/SPEC.md).
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod bits;
+pub mod crc;
+pub mod header;

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/mp3nav-core", "crates/mp3nav-ffi"]
+default-members = ["crates/mp3nav-core"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+
+[profile.release-size]
+inherits = "release"
+opt-level = "s"
