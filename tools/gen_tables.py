@@ -4,7 +4,7 @@ usage: python -P tools/gen_tables.py REFS_DIR
 
 REFS_DIR holds pdmp3.c and minimp3.h as fetched by tools/fetch_refs.py. Only table values are
 taken from them (SPEC section 2). The output is deterministic. Exits non-zero if a cross-check
-fails, e.g. when PDMP3 and minimp3 disagree on an MPEG-1 scalefactor band table.
+fails, e.g. when PDMP3 and minimp3 disagree on an MPEG-1 scalefactor band table or a Huffman code.
 """
 import re
 import sys
@@ -172,6 +172,247 @@ def gen_sfb(pdmp3, minimp3):
 
 
 # ---------------------------------------------------------------------------------------------
+# Huffman tables (ISO 11172-3 Annex B, Table B.7): PDMP3's decode trees are walked into code
+# lists, checked against Annex B facts and against minimp3, and compiled into a lookup table.
+
+# Annex B alphabet: x and y of big_values table t are below HUFF_SIZE[t].
+HUFF_SIZE = {1: 2, 2: 3, 3: 3, 5: 4, 6: 4, 7: 6, 8: 6, 9: 6, 10: 8, 11: 8, 12: 8,
+             13: 16, 15: 16, **{t: 16 for t in range(16, 32)}}
+# Table 1 as given in the task brief: (code, length, x, y).
+TABLE1 = {(0b1, 1, 0, 0), (0b001, 3, 0, 1), (0b01, 2, 1, 0), (0b000, 3, 1, 1)}
+# Count1 table A (Annex B Table B.7 "A") by vwxy; table B codes vwxy as the 4 bits 15 - vwxy.
+COUNT1_A_ISO = ["1", "0101", "0100", "00101", "0110", "000101", "00100", "000100",
+                "0111", "00011", "00110", "000000", "00111", "000010", "000011", "000001"]
+# Lookup shape: index bits of the first level and the most of any further level.
+LUT_FIRST, LUT_NEXT = 6, 4
+
+
+def pdmp3_trees(src):
+    """PDMP3 g_huffman_table[], split at its `g_huffman_table_N[len]` comments: {N: entries}
+    and {N: offset of the tree in the array}."""
+    m = re.search(r"\bstatic\s+const\s+unsigned\s+short\s+g_huffman_table\s*\[\s*\]\s*=\s*\{", src)
+    check(m is not None, "g_huffman_table: declaration not found")
+    body = src[m.end():src.index("};", m.end())]
+    parts = re.split(r"//(?:\},)?g_huffman_table_(\d+)\[(\d+)\]\s*=\s*\{", body)
+    check(parts[0].strip() == "", "g_huffman_table: data before the first marker")
+    trees, offsets, off = {}, {}, 0
+    for i in range(1, len(parts), 3):
+        t, n, text = int(parts[i]), int(parts[i + 1]), parts[i + 2]
+        check(re.fullmatch(r"(\s*0x[0-9a-fA-F]+\s*,)*\s*", text) is not None,
+              f"g_huffman_table_{t}: unexpected text")
+        trees[t] = [int(v, 16) for v in re.findall(r"0x[0-9a-fA-F]+", text)]
+        check(len(trees[t]) == n, f"g_huffman_table_{t}: {len(trees[t])} entries, marker says {n}")
+        offsets[t] = off
+        off += n
+    return trees, offsets
+
+
+def pdmp3_main(src):
+    """PDMP3 g_huffman_main[34]: (offset in g_huffman_table or None, treelen, linbits) by table."""
+    m = re.search(r"\bhufftables\s+g_huffman_main\s*\[\s*34\s*\]\s*=\s*\{", src)
+    check(m is not None, "g_huffman_main: declaration not found")
+    body = src[m.end():src.index("};", m.end())]
+    rows = re.findall(r"\{\s*(NULL|g_huffman_table\s*(?:\+\s*(\d+))?)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}"
+                      r"\s*,\s*/\*\s*Table\s+(\d+)\s*\*/", body)
+    check([int(r[4]) for r in rows] == list(range(34)), "g_huffman_main: unexpected rows")
+    return [(None if p == "NULL" else int(o or 0), int(n), int(lb)) for p, o, n, lb, _ in rows]
+
+
+def walk(tree, what):
+    """(code, length, leaf value) of every leaf, following PDMP3's tree format: an entry with a
+    zero high byte is a leaf; otherwise the high byte is the relative jump for a 0 bit and the
+    low byte for a 1 bit, and a jump >= 250 is taken and the walk repeats at the entry reached."""
+    out = []
+
+    def jump(p, shift):
+        while True:
+            check(p < len(tree), f"{what}: jump outside the tree")
+            j = (tree[p] >> shift) & 0xFF
+            if j < 250:
+                return p + j
+            p += j
+
+    def rec(p, code, n):
+        check(p < len(tree) and n < 32, f"{what}: malformed tree")
+        if tree[p] & 0xFF00 == 0:
+            out.append((code, n, tree[p]))
+            return
+        rec(jump(p, 8), code << 1, n + 1)
+        rec(jump(p, 0), code << 1 | 1, n + 1)
+
+    rec(0, 0, 0)
+    check(sum(1 << (32 - n) for _, n, _ in out) == 1 << 32, f"{what}: tree not complete")
+    return out
+
+
+def build_lut(codes):
+    """Multi-level lookup of one table from its (code, length, value) list. Returns the entries
+    (format in the generated LUT doc), the first level's index bits and the number of levels."""
+    lut, levels = [], 0
+
+    def level(cs, bits, depth):
+        nonlocal levels
+        levels = max(levels, depth)
+        start = len(lut)
+        lut.extend([None] * (1 << bits))
+        longer = {}
+        for code, n, v in cs:
+            if n <= bits:
+                for k in range(1 << (bits - n)):
+                    lut[start + (code << (bits - n) | k)] = 0x8000 | n << 8 | v
+            else:
+                rest = n - bits
+                longer.setdefault(code >> rest, []).append((code & ((1 << rest) - 1), rest, v))
+        for prefix, sub in sorted(longer.items()):
+            k = min(LUT_NEXT, max(n for _, n, _ in sub))
+            child = level(sub, k, depth + 1)
+            check(child < 0x1000, "LUT: offset does not fit 12 bits")
+            lut[start + prefix] = (k - 1) << 12 | child
+        return start
+
+    first = min(LUT_FIRST, max(n for _, n, _ in codes))
+    level(codes, first, 1)
+    check(None not in lut, "LUT: hole")
+    return lut, first, levels
+
+
+def check_minimp3(minimp3, big, linbits, count1):
+    """Decode every codeword with minimp3's tables (tabs/tabindex: 5-bit first level; a negative
+    entry links to a level of `e & 7` bits at `-(e >> 3)`; a leaf is len << 8 | y << 4 | x;
+    tab32/tab33: 4-bit first level, leaf = vwxy << 4 | 8 | len)."""
+    check(c_init(minimp3, "g_linbits") == linbits, "linbits: PDMP3 != minimp3")
+    tabs, tabindex = c_init(minimp3, "tabs"), c_init(minimp3, "tabindex")
+    for t, cs in big.items():
+        for code, n, x, y in cs:
+            bits = format(code, f"0{n}b") + "0" * 32
+            pos, w, base = 0, 5, tabindex[t]
+            e = tabs[base + int(bits[:5], 2)]
+            while e < 0:
+                pos, w = pos + w, e & 7
+                check(w > 0, f"minimp3 table {t}: zero-width level")
+                e = tabs[base + int(bits[pos:pos + w], 2) - (e >> 3)]
+            got = (pos + (e >> 8), e & 15, (e >> 4) & 15)
+            check(got == (n, x, y), f"table {t} code {bits[:n]}: PDMP3 {(n, x, y)} != minimp3 {got}")
+    for name, cs in zip(("tab32", "tab33"), count1):
+        tab = c_init(minimp3, name)
+        for code, n, v in cs:
+            bits = format(code, f"0{n}b") + "0" * 8
+            e = tab[int(bits[:4], 2)]
+            if not e & 8:
+                check(e & 3 > 0, f"minimp3 {name}: zero-width level")
+                e = tab[(e >> 3) + int(bits[4:4 + (e & 3)], 2)]
+            check((e & 7, e >> 4) == (n, v), f"{name} code {bits[:n]}: PDMP3 {(n, v)} != minimp3")
+
+
+def gen_huffman(pdmp3, minimp3):
+    trees, offsets = pdmp3_trees(pdmp3)
+    main = pdmp3_main(pdmp3)
+    # Table sharing and linbits come from g_huffman_main, whose offsets must match the markers;
+    # its table-33 offset (+2261, inside table 24) is wrong, and table 33 is the tree after 32.
+    tree_of = {}
+    for t, (off, n, lb) in enumerate(main):
+        if t == 33:
+            check(n == len(trees[33]) and lb == 0, "g_huffman_main[33]: unexpected")
+            tree_of[33] = 33
+        elif off is None:
+            check(n == 0 and lb == 0 and t in (0, 4, 14), f"g_huffman_main[{t}]: unexpected NULL")
+        else:
+            k = [k for k, o in offsets.items() if o == off]
+            check(len(k) == 1 and n == len(trees[k[0]]), f"g_huffman_main[{t}]: offset {off}")
+            tree_of[t] = k[0]
+    check(all(tree_of[t] == (16 if 16 <= t < 24 else 24 if t >= 24 else t) for t in tree_of if t < 32),
+          "g_huffman_main: unexpected table sharing")
+    linbits = [lb for _, _, lb in main[:32]]
+
+    walked = {k: walk(tree, f"g_huffman_table_{k}") for k, tree in trees.items()}
+    big = {}
+    for t in sorted(tree_of):
+        if t >= 32:
+            continue
+        cs = sorted((v >> 4, v & 15, code, n) for code, n, v in walked[tree_of[t]])
+        size = HUFF_SIZE[t]
+        check([(x, y) for x, y, _, _ in cs] == [(x, y) for x in range(size) for y in range(size)],
+              f"table {t}: alphabet is not {size} x {size}")
+        big[t] = [(code, n, x, y) for x, y, code, n in cs]
+    check(set(big[1]) == TABLE1, f"table 1: {big[1]}")
+    count1 = [sorted(walked[k], key=lambda c: c[2]) for k in (32, 33)]
+    check([format(c, f"0{n}b") for c, n, _ in count1[0]] == COUNT1_A_ISO
+          and [v for _, _, v in count1[0]] == list(range(16)), "count1 A: not Table B.7 A")
+    check(count1[1] == [(15 - v, 4, v) for v in range(16)], "count1 B: not 15 - vwxy")
+    check_minimp3(minimp3, big, linbits, count1)
+
+    # One lookup per tree, concatenated; tables 16-23 and 24-31 share 16's and 24's.
+    lut, base, roots, levels = [], {}, [(0, 0)] * 34, 0
+    for k in sorted(trees):
+        cs = [(code, n, x << 4 | y) for code, n, x, y in big[k]] if k < 32 else count1[k - 32]
+        entries, first, depth = build_lut(cs)
+        base[k] = (len(lut), first)
+        lut += entries
+        levels = max(levels, depth)
+    check(len(lut) < 1 << 16, "LUT: too large for u16 bases")
+    for t, k in tree_of.items():
+        roots[t] = base[k]
+
+    def codes_static(k):
+        rows = "".join(f"    (0b{code:0{n}b}, {n}, {x}, {y}),\n" for code, n, x, y in big[k])
+        return f"static CODES_{k}: [(u32, u8, u8, u8); {len(big[k])}] = [\n{rows}];\n"
+
+    shared = sorted(set(tree_of[t] for t in big))
+    arms = "".join(f"        {t} => &CODES_{t},\n" for t in shared if t < 16)
+    lut_rows = "".join("    " + ", ".join(f"0x{e:04X}" for e in lut[i:i + 12]) + ",\n"
+                       for i in range(0, len(lut), 12))
+    return (
+        GENERATED
+        + "//! Layer III Huffman tables (ISO/IEC 11172-3 Annex B). Sources and versions: PROVENANCE.md.\n"
+        "\n"
+        + "\n".join(codes_static(k) for k in shared)
+        + "\n"
+        "/// Codewords of big_values table `table` (0-31) as (code, length in bits, x, y), sorted by\n"
+        "/// x then y. Tables 16-23 share one code, as do 24-31; tables 0, 4 and 14 have none.\n"
+        "pub fn codes(table: u8) -> &'static [(u32, u8, u8, u8)] {\n"
+        "    match table {\n"
+        + arms
+        + "        16..=23 => &CODES_16,\n"
+        "        24..=31 => &CODES_24,\n"
+        "        _ => &[],\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        f"static LINBITS: [u8; 32] = [{', '.join(map(str, linbits))}];\n"
+        "\n"
+        "/// Linbits of big_values table `table` (0 for tables 0-15 and values above 31).\n"
+        "pub fn linbits(table: u8) -> u8 {\n"
+        "    LINBITS.get(table as usize).copied().unwrap_or(0)\n"
+        "}\n"
+        "\n"
+        "/// Count1 table A (`count1table_select` = 0) as (code, length, vwxy), indexed by vwxy (v is\n"
+        "/// bit 3). Table B (`count1table_select` = 1) codes vwxy as the 4 bits 15 - vwxy.\n"
+        "pub static COUNT1_A: [(u8, u8, u8); 16] = [\n"
+        + "".join(f"    (0b{code:0{n}b}, {n}, {v}),\n" for code, n, v in count1[0])
+        + "];\n"
+        "\n"
+        "/// Decode lookup of every table, one block per distinct code. Each level is indexed by the\n"
+        "/// next k bits of the stream (k from `LUT_ROOT` for the first level). An entry is\n"
+        "/// - a leaf `0x8000 | n << 8 | value`: the codeword ends n bits into this level's index;\n"
+        "///   value is x << 4 | y (big_values) or vwxy (count1);\n"
+        "/// - a link `(k - 1) << 12 | offset`: consume this level's bits, then index the level at\n"
+        "///   `offset` from the table's base with the next k bits.\n"
+        f"pub static LUT: [u16; {len(lut)}] = [\n"
+        + lut_rows
+        + "];\n"
+        "\n"
+        "/// (base in `LUT`, index bits of the first level) of tables 0-31, 32 (count1 A) and\n"
+        "/// 33 (count1 B). 0 bits: the table has no codewords (tables 0, 4, 14).\n"
+        "pub static LUT_ROOT: [(u16, u8); 34] = [\n"
+        + "".join(f"    ({b}, {k}),\n" for b, k in roots)
+        + "];\n"
+        "\n"
+        "/// Most levels any codeword takes in `LUT`.\n"
+        f"pub const LUT_LEVELS: usize = {levels};\n"
+    )
+
+
+# ---------------------------------------------------------------------------------------------
 
 def main():
     if len(sys.argv) != 2:
@@ -181,7 +422,7 @@ def main():
     pdmp3 = (refs / "pdmp3.c").read_text(encoding="latin-1")
     minimp3 = (refs / "minimp3.h").read_text(encoding="latin-1")
     try:
-        modules = {"sfb": gen_sfb(pdmp3, minimp3)}
+        modules = {"sfb": gen_sfb(pdmp3, minimp3), "huffman": gen_huffman(pdmp3, minimp3)}
     except CheckError as e:
         print(f"gen_tables: {e}", file=sys.stderr)
         return 1
