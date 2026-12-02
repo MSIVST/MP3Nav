@@ -6,3 +6,4 @@ pub mod bits;
 pub mod crc;
 pub mod header;
 pub mod l3;
+pub mod tables;
