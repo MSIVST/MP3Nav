@@ -10,13 +10,13 @@ from pathlib import Path
 PDMP3_COMMIT = "2a206a3ada78ec4d13434847f05f50097c60c36a"
 MINIMP3_COMMIT = "48e3a085f0e1a99446b34614e1e7f17f09dc2e82"
 FILES = [
-    # (name, url, expected sha256 or None = record on first run)
+    # (name, url, expected sha256)
     ("pdmp3.c",
      f"https://raw.githubusercontent.com/technosaurus/PDMP3/{PDMP3_COMMIT}/pdmp3.c",
      "3fa7df3b90d47696e656cb0d277296f19048832432c4b2a0584b64c71bfc1ff7"),
     ("minimp3.h",
      f"https://raw.githubusercontent.com/lieff/minimp3/{MINIMP3_COMMIT}/minimp3.h",
-     None),
+     "eb4b44812cfe77a358aa1820462cc877473a8d97206009ebecd18b60a123875a"),
 ]
 
 
@@ -30,17 +30,10 @@ def main() -> int:
         with urllib.request.urlopen(url, timeout=60) as r:
             data = r.read()
         got = hashlib.sha256(data).hexdigest()
-        pin = dest / (name + ".sha256")
-        if want is None and pin.exists():
-            want = pin.read_text().strip()
-        if want is None:
-            pin.write_text(got + "\n")
-            print(f"{name}: recorded sha256 {got}")
-        elif got != want:
+        if got != want:
             print(f"{name}: SHA-256 MISMATCH got {got} want {want}", file=sys.stderr)
             return 1
-        else:
-            print(f"{name}: ok {got}")
+        print(f"{name}: ok {got}")
         (dest / name).write_bytes(data)
     return 0
 
