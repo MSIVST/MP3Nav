@@ -71,3 +71,39 @@ pub static MIXED_REGION1: [u16; 9] = [36, 36, 36, 48, 48, 48, 48, 48, 64];
 pub fn mixed_region1(h: &Header) -> usize {
     MIXED_REGION1[index(h)] as usize
 }
+
+/// Mixed-block band starts for 44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000 Hz
+/// (ruling R12a), in the line order before reordering: band b is lines `row[b]..row[b + 1]`;
+/// the row ends at 576 and is padded with 576 (empty bands). The first `mixed_long_bands`
+/// bands are long sfb 0, 1, ...; the rest are short sfb 3, 4, ..., one band per window
+/// (0, 1, 2) in turn.
+/// Except at 8 kHz: long bands up to line 36, then the pure short layout from short band 3.
+/// 8 kHz (minimp3's row): long bands 12, 12, 12, 4, 4, 4 lines wide and 11 window triples,
+/// so the last triple is short sfb 13, which has no scalefactor.
+pub static MIXED: [[u16; 40]; 9] = [
+    [0, 4, 8, 12, 16, 20, 24, 30, 36, 40, 44, 48, 54, 60, 66, 74, 82, 90, 100, 110, 120, 132, 144, 156, 170, 184, 198, 216, 234, 252, 274, 296, 318, 348, 378, 408, 464, 520, 576, 576],
+    [0, 4, 8, 12, 16, 20, 24, 30, 36, 40, 44, 48, 54, 60, 66, 72, 78, 84, 94, 104, 114, 126, 138, 150, 164, 178, 192, 208, 224, 240, 260, 280, 300, 326, 352, 378, 444, 510, 576, 576],
+    [0, 4, 8, 12, 16, 20, 24, 30, 36, 40, 44, 48, 54, 60, 66, 74, 82, 90, 102, 114, 126, 142, 158, 174, 194, 214, 234, 260, 286, 312, 346, 380, 414, 456, 498, 540, 552, 564, 576, 576],
+    [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66, 72, 80, 88, 96, 106, 116, 126, 140, 154, 168, 186, 204, 222, 248, 274, 300, 332, 364, 396, 438, 480, 522, 540, 558, 576, 576, 576, 576],
+    [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 62, 70, 78, 88, 98, 108, 120, 132, 144, 158, 172, 186, 204, 222, 240, 264, 288, 312, 344, 376, 408, 452, 496, 540, 552, 564, 576, 576, 576, 576],
+    [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 62, 70, 78, 88, 98, 108, 120, 132, 144, 158, 172, 186, 204, 222, 240, 264, 288, 312, 342, 372, 402, 442, 482, 522, 540, 558, 576, 576, 576, 576],
+    [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 62, 70, 78, 88, 98, 108, 120, 132, 144, 158, 172, 186, 204, 222, 240, 264, 288, 312, 342, 372, 402, 442, 482, 522, 540, 558, 576, 576, 576, 576],
+    [0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 62, 70, 78, 88, 98, 108, 120, 132, 144, 158, 172, 186, 204, 222, 240, 264, 288, 312, 342, 372, 402, 442, 482, 522, 540, 558, 576, 576, 576, 576],
+    [0, 12, 24, 36, 40, 44, 48, 56, 64, 72, 84, 96, 108, 124, 140, 156, 176, 196, 216, 240, 264, 288, 316, 344, 372, 408, 444, 480, 482, 484, 486, 488, 490, 492, 494, 496, 498, 524, 550, 576],
+];
+
+/// Mixed-block band starts for the header's sample rate (layout: `MIXED`).
+pub fn mixed(h: &Header) -> &'static [u16; 40] {
+    &MIXED[index(h)]
+}
+
+/// Long bands at the start of the mixed layout: 8 (MPEG-1) or 6 (MPEG-2/2.5).
+pub fn mixed_long_bands(h: &Header) -> usize {
+    if h.is_lsf() { 6 } else { 8 }
+}
+
+/// Subbands (18 lines each) at the start of a mixed block that are long blocks for alias
+/// reduction and the IMDCT: 2, or 4 at MPEG-2.5 8 kHz (minimp3 `n_long_bands`; ruling R12a).
+pub fn mixed_long_subbands(h: &Header) -> usize {
+    if h.version == Version::Mpeg25 && h.sample_rate == 8_000 { 4 } else { 2 }
+}

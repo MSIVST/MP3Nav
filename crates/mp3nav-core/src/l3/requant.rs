@@ -1,0 +1,142 @@
+//! Layer III requantisation (ISO/IEC 11172-3 2.4.3.4.7; SPEC 4.2): Huffman values `is` to Q26
+//! spectral values `xr`.
+//!
+//! xr = sign(is) |is|^(4/3) 2^(e4/4), with the exponent e4 in quarter powers of two:
+//! - long band:  e4 = global_gain - 210 - 4m (scalefac_l + preflag pretab)
+//! - short band, window w: e4 = global_gain - 210 - 8 subblock_gain[w] - 4m scalefac_s[w]
+//!
+//! where 4m = 2 (`scalefac_scale` = 0) or 4. |is|^(4/3) = M 2^(E - 31) with an integer mantissa
+//! M in [2^31, 2^32) (`mant43`, `exp43`), and 2^(e4/4) = 2^(e4 >> 2) F with F = 2^((e4 & 3)/4)
+//! in Q31. The 64-bit product M F is shifted to Q26, rounded to nearest (halves away from zero)
+//! and clamped to the i32 range.
+use crate::header::Header;
+use crate::l3::scalefactors::{PRETAB, Scalefactors};
+use crate::l3::sideinfo::GranuleChannel;
+use crate::tables::sfb;
+
+/// Largest |is| the Huffman syntax produces (15 + 2^13 - 1, SPEC 4.2); larger magnitudes are
+/// treated as this one.
+const MAX_IS: u32 = 8206;
+
+/// |is| below this take their mantissa from `POW43`; the rest compute it.
+const TABLE_LEN: usize = 1024;
+
+/// 2^(r/4) in Q31 for r = 0..3, rounded to nearest (exact integer computation, PROVENANCE.md).
+const POW2_QUARTER: [u32; 4] = [2_147_483_648, 2_553_802_834, 3_037_000_500, 3_611_622_603];
+
+/// `mant43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 4 KiB. The compiler evaluates the
+/// initializer; the array is never built on a run-time stack.
+static POW43: [u32; TABLE_LEN] = {
+    let mut t = [0; TABLE_LEN];
+    let mut n = 1;
+    while n < TABLE_LEN {
+        t[n] = mant43(n as u32);
+        n += 1;
+    }
+    t
+};
+
+/// floor(log2 n^(4/3)) = floor(floor(log2 n^4) / 3), for 1 <= n <= MAX_IS (n^4 < 2^53).
+const fn exp43(n: u32) -> u32 {
+    let n2 = n as u64 * n as u64;
+    (63 - (n2 * n2).leading_zeros()) / 3
+}
+
+/// Mantissa M of n^(4/3) = M 2^(exp43(n) - 31), truncated, for 1 <= n <= MAX_IS: the integer
+/// cube root of n^4 2^(3 (31 - E)), which lies in [2^93, 2^96), found bit by bit.
+const fn mant43(n: u32) -> u32 {
+    let n2 = n as u64 * n as u64;
+    let cube = ((n2 * n2) as u128) << (3 * (31 - exp43(n)));
+    let mut m: u64 = 1 << 31;
+    let mut bit: u64 = 1 << 30;
+    while bit != 0 {
+        let c = m | bit;
+        if (c * c) as u128 * c as u128 <= cube {
+            m = c;
+        }
+        bit >>= 1;
+    }
+    m as u32
+}
+
+/// Q26 value of sign(v) |v|^(4/3) 2^(e4/4), rounded to nearest with halves away from zero, and
+/// clamped to i32: an overload gives i32::MAX, or i32::MIN when negative.
+fn line(v: i32, e4: i32) -> i32 {
+    let n = v.unsigned_abs().min(MAX_IS);
+    if n == 0 {
+        return 0;
+    }
+    let m = if (n as usize) < TABLE_LEN { POW43[n as usize] } else { mant43(n) };
+    // xr 2^26 = M 2^(E - 31) F 2^(e4 >> 2) 2^(-31) 2^26 = M F / 2^s, with M F in [2^62, 2^64).
+    let p = m as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64;
+    let s = 36 - (e4 >> 2) - exp43(n) as i32;
+    let mag = if s < 32 {
+        1 << 31 // at least 2^62 / 2^31: out of range either way
+    } else if s > 64 {
+        0 // below 2^64 / 2^65 = 1/2
+    } else {
+        ((p >> (s - 1)) + 1) >> 1
+    };
+    let mag = mag.min(1 << 31) as i64;
+    (if v < 0 { -mag } else { mag }).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
+/// e4 of long band `b`.
+fn long_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize) -> i32 {
+    let pre = if sf.preflag { PRETAB.get(b).copied().unwrap_or(0) } else { 0 };
+    let scf = sf.l.get(b).copied().unwrap_or(0) as i32 + pre as i32;
+    gc.global_gain as i32 - 210 - (scf << (1 + gc.scalefac_scale as u32))
+}
+
+/// e4 of short band `b`, window `w`. Bands without a scalefactor (12, and 13 of the 8 kHz mixed
+/// layout) use 0.
+fn short_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize, w: usize) -> i32 {
+    let scf = sf.s.get(b).and_then(|s| s.get(w)).copied().unwrap_or(0) as i32;
+    let sbg = gc.subblock_gain.get(w).copied().unwrap_or(0) as i32;
+    gc.global_gain as i32 - 210 - 8 * sbg - (scf << (1 + gc.scalefac_scale as u32))
+}
+
+/// Requantises the first `end` lines of one granule and channel (`end` from Huffman decoding,
+/// clamped to 576) into `xr`; lines from `end` on are 0. The band layout follows the block:
+/// long (`sfb::long`), short (`sfb::short`, lines by band, then window, then frequency) or mixed
+/// (`sfb::mixed`). Pre-emphasis comes from `sf.preflag`, which both scalefactor readers set.
+pub fn requantize(
+    is: &[i32; 576],
+    end: usize,
+    gc: &GranuleChannel,
+    sf: &Scalefactors,
+    h: &Header,
+    xr: &mut [i32; 576],
+) {
+    let end = end.min(576);
+    let mut put = |lo: u16, hi: u16, e4: i32| {
+        let lines = xr.iter_mut().zip(is).take((hi as usize).min(end)).skip(lo as usize);
+        lines.for_each(|(x, &v)| *x = line(v, e4));
+    };
+    if !(gc.window_switching && gc.block_type == 2) {
+        let starts = sfb::long(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            put(lo, hi, long_e4(gc, sf, b));
+        }
+    } else if !gc.mixed_block {
+        let starts = sfb::short(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            let width = hi - lo;
+            for w in 0..3 {
+                let first = 3 * lo + w * width;
+                put(first, first + width, short_e4(gc, sf, b, w as usize));
+            }
+        }
+    } else {
+        let starts = sfb::mixed(h);
+        let n_long = sfb::mixed_long_bands(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            let e4 = match b.checked_sub(n_long) {
+                None => long_e4(gc, sf, b),
+                Some(k) => short_e4(gc, sf, 3 + k / 3, k % 3),
+            };
+            put(lo, hi, e4);
+        }
+    }
+    xr.iter_mut().skip(end).for_each(|x| *x = 0);
+}

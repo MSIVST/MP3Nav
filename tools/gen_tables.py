@@ -86,6 +86,10 @@ SFB_RATES = [
 ]
 # Implied region0_count of a mixed block (11172-3 2.4.2.7; the side info always sets it).
 MIXED_REGION0 = 7
+# Long bands at the start of the mixed layout (MPEG-1, LSF) and the starts per MIXED row:
+# the most bands of any g_scf_mixed row (39, at 8 kHz) + 1.
+MIXED_LONG_BANDS = (8, 6)
+MIXED_LEN = 40
 
 
 def gen_sfb(pdmp3, minimp3):
@@ -120,14 +124,37 @@ def gen_sfb(pdmp3, minimp3):
     # minimp3 g_scf_mixed[8][40]: mixed-block band widths (long bands, then short bands x 3
     # windows) and a 0. Huffman region1 of a mixed block starts after its first
     # MIXED_REGION0 + 1 bands (ruling R7a); for MPEG-1 that is long band 8.
-    mixed_region1 = []
+    mm_mixed = []
     for i, row in enumerate(c_init(minimp3, "g_scf_mixed")):
         check(row[-1] == 0, f"g_scf_mixed[{i}]: no terminating 0")
-        mixed_region1.append(starts(row[:-1], 576, f"g_scf_mixed[{i}]")[MIXED_REGION0 + 1])
-    check(len(mixed_region1) == 8, "g_scf_mixed: expected 8 rows")
-    mixed_region1 = [mixed_region1[mm] for _, mm in SFB_RATES]
+        mm_mixed.append(starts(row[:-1], 576, f"g_scf_mixed[{i}]"))
+    check(len(mm_mixed) == 8, "g_scf_mixed: expected 8 rows")
+    mixed_rows = [mm_mixed[mm] for _, mm in SFB_RATES]
+    mixed_region1 = [r[MIXED_REGION0 + 1] for r in mixed_rows]
     check(mixed_region1[:3] == [r[MIXED_REGION0 + 1] for r in long_rows[:3]],
           f"g_scf_mixed: MPEG-1 region1 {mixed_region1[:3]} != long band {MIXED_REGION0 + 1}")
+
+    # Mixed-block band layout (ruling R12a): the first n_long bands (8 MPEG-1, 6 LSF) are long
+    # bands, the rest window triples of short bands from sfb 3 on. Except at 8 kHz they are the
+    # long bands up to line 36 followed by the pure short layout from short band 3. At 8 kHz the
+    # long bands are 12, 12, 12, 4, 4, 4 lines wide and one extra triple (lines 48-71) precedes
+    # short band 3, which starts at line 72 (4 subbands, minimp3 n_long_bands).
+    for k, (rate, _) in enumerate(SFB_RATES):
+        st, n_long = mixed_rows[k], MIXED_LONG_BANDS[k >= 3]
+        check(len(st) <= MIXED_LEN, f"g_scf_mixed {rate}: {len(st) - 1} bands")
+        w = [b - a for a, b in zip(st[n_long:], st[n_long + 1:])]
+        check(len(w) % 3 == 0 and all(w[j] == w[j + 1] == w[j + 2] for j in range(0, len(w), 3)),
+              f"g_scf_mixed {rate}: short part is not window triples")
+        sh = short_rows[k]
+        std_short = [3 * sh[b] + j * (sh[b + 1] - sh[b]) for b in range(3, 13) for j in range(3)]
+        extra = 3 if rate == 8000 else 0
+        check(st[n_long + extra:] == std_short + [576],
+              f"g_scf_mixed {rate}: short part is not short bands 3-12")
+        check(rate == 8000 or st[:n_long + 1] == long_rows[k][:n_long + 1] and st[n_long] == 36,
+              f"g_scf_mixed {rate}: long part is not long bands 0-{n_long - 1} up to line 36")
+    check(mixed_rows[8][:10] == [0, 12, 24, 36, 40, 44, 48, 56, 64, 72],
+          f"g_scf_mixed 8000: unexpected long part {mixed_rows[8][:10]}")
+    mixed_rows = [r + [576] * (MIXED_LEN - len(r)) for r in mixed_rows]
 
     # minimp3 g_scf_partitions[3][28]: rows long, mixed, short; entries 0-3 are MPEG-1 groupings,
     # entries 4-27 the six 13818-3 nr_of_sfb rows of 4.
@@ -190,6 +217,35 @@ def gen_sfb(pdmp3, minimp3):
         "/// First line of Huffman region1 in a mixed block for the header's sample rate.\n"
         "pub fn mixed_region1(h: &Header) -> usize {\n"
         "    MIXED_REGION1[index(h)] as usize\n"
+        "}\n"
+        "\n"
+        f"/// Mixed-block band starts for {rates} Hz\n"
+        "/// (ruling R12a), in the line order before reordering: band b is lines `row[b]..row[b + 1]`;\n"
+        "/// the row ends at 576 and is padded with 576 (empty bands). The first `mixed_long_bands`\n"
+        "/// bands are long sfb 0, 1, ...; the rest are short sfb 3, 4, ..., one band per window\n"
+        "/// (0, 1, 2) in turn.\n"
+        "/// Except at 8 kHz: long bands up to line 36, then the pure short layout from short band 3.\n"
+        "/// 8 kHz (minimp3's row): long bands 12, 12, 12, 4, 4, 4 lines wide and 11 window triples,\n"
+        "/// so the last triple is short sfb 13, which has no scalefactor.\n"
+        f"pub static MIXED: [[u16; {MIXED_LEN}]; 9] = [\n"
+        + rust_rows(mixed_rows)
+        + "];\n"
+        "\n"
+        "/// Mixed-block band starts for the header's sample rate (layout: `MIXED`).\n"
+        f"pub fn mixed(h: &Header) -> &'static [u16; {MIXED_LEN}] {{\n"
+        "    &MIXED[index(h)]\n"
+        "}\n"
+        "\n"
+        "/// Long bands at the start of the mixed layout: "
+        f"{MIXED_LONG_BANDS[0]} (MPEG-1) or {MIXED_LONG_BANDS[1]} (MPEG-2/2.5).\n"
+        "pub fn mixed_long_bands(h: &Header) -> usize {\n"
+        f"    if h.is_lsf() {{ {MIXED_LONG_BANDS[1]} }} else {{ {MIXED_LONG_BANDS[0]} }}\n"
+        "}\n"
+        "\n"
+        "/// Subbands (18 lines each) at the start of a mixed block that are long blocks for alias\n"
+        "/// reduction and the IMDCT: 2, or 4 at MPEG-2.5 8 kHz (minimp3 `n_long_bands`; ruling R12a).\n"
+        "pub fn mixed_long_subbands(h: &Header) -> usize {\n"
+        "    if h.version == Version::Mpeg25 && h.sample_rate == 8_000 { 4 } else { 2 }\n"
         "}\n"
     )
 
