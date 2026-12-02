@@ -1,0 +1,108 @@
+//! Layer III side information (ISO/IEC 11172-3 2.4.1.7, 2.4.2.7; 13818-3 LSF syntax).
+use crate::bits::BitReader;
+use crate::header::Header;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct GranuleChannel {
+    pub part2_3_length: u16,
+    pub big_values: u16,
+    pub global_gain: u8,
+    pub scalefac_compress: u16,
+    pub window_switching: bool,
+    pub block_type: u8,
+    pub mixed_block: bool,
+    pub table_select: [u8; 3],
+    pub subblock_gain: [u8; 3],
+    pub region0_count: u8,
+    pub region1_count: u8,
+    pub preflag: bool,
+    pub scalefac_scale: bool,
+    pub count1table_select: bool,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct SideInfo {
+    pub main_data_begin: u16,
+    pub private_bits: u8,
+    pub scfsi: [[bool; 4]; 2],
+    pub gr: [[GranuleChannel; 2]; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideInfoError {
+    /// Fewer bytes than the header's side-information length.
+    Short,
+    /// `big_values` above 288 (SPEC 7).
+    BigValues,
+    /// `window_switching_flag` = 1 with `block_type` 0 (SPEC 7).
+    BlockType,
+}
+
+/// Parse the side information that follows the header (and CRC word, if any).
+/// LSF has one granule, no `scfsi` and no `preflag`; `scalefac_compress` is 9 bits.
+pub fn parse(side: &[u8], h: &Header) -> Result<SideInfo, SideInfoError> {
+    if side.len() < h.side_info_len() {
+        return Err(SideInfoError::Short);
+    }
+    let lsf = h.is_lsf();
+    let nch = h.channels();
+    let mut r = BitReader::new(side);
+    let mut si = SideInfo::default();
+    si.main_data_begin = r.read(if lsf { 8 } else { 9 }) as u16;
+    si.private_bits = r.read(match (lsf, nch) {
+        (false, 1) => 5,
+        (false, _) => 3,
+        (true, 1) => 1,
+        (true, _) => 2,
+    }) as u8;
+    if !lsf {
+        for ch in 0..nch {
+            for band in 0..4 {
+                si.scfsi[ch][band] = r.read(1) != 0;
+            }
+        }
+    }
+    for gr in 0..h.granules() {
+        for ch in 0..nch {
+            let g = &mut si.gr[gr][ch];
+            g.part2_3_length = r.read(12) as u16;
+            g.big_values = r.read(9) as u16;
+            if g.big_values > 288 {
+                return Err(SideInfoError::BigValues);
+            }
+            g.global_gain = r.read(8) as u8;
+            g.scalefac_compress = r.read(if lsf { 9 } else { 4 }) as u16;
+            g.window_switching = r.read(1) != 0;
+            if g.window_switching {
+                g.block_type = r.read(2) as u8;
+                if g.block_type == 0 {
+                    return Err(SideInfoError::BlockType);
+                }
+                g.mixed_block = r.read(1) != 0;
+                for t in g.table_select.iter_mut().take(2) {
+                    *t = r.read(5) as u8;
+                }
+                for s in g.subblock_gain.iter_mut() {
+                    *s = r.read(3) as u8;
+                }
+                // Implied regions (11172-3 2.4.2.7; same for LSF in 13818-3): the first
+                // region ends at long sfb 8 for pure short blocks, else 7; region1 takes
+                // the remaining long bands (region0 + region1 = 20, i.e. up to line 576).
+                g.region0_count = if g.block_type == 2 && !g.mixed_block { 8 } else { 7 };
+                g.region1_count = 20 - g.region0_count;
+            } else {
+                for t in g.table_select.iter_mut() {
+                    *t = r.read(5) as u8;
+                }
+                g.region0_count = r.read(4) as u8;
+                g.region1_count = r.read(3) as u8;
+            }
+            if !lsf {
+                g.preflag = r.read(1) != 0;
+            }
+            g.scalefac_scale = r.read(1) != 0;
+            g.count1table_select = r.read(1) != 0;
+        }
+    }
+    Ok(si)
+}
