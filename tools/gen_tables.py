@@ -84,6 +84,8 @@ SFB_RATES = [
     (22050, 2), (24000, 3), (16000, 4),
     (11025, 0), (12000, 0), (8000, 1),
 ]
+# Implied region0_count of a mixed block (11172-3 2.4.2.7; the side info always sets it).
+MIXED_REGION0 = 7
 
 
 def gen_sfb(pdmp3, minimp3):
@@ -114,6 +116,18 @@ def gen_sfb(pdmp3, minimp3):
         check(pd[k][1] == mm_short[mm], f"MPEG-1 {rate} short: PDMP3 {pd[k][1]} != minimp3 {mm_short[mm]}")
     long_rows = [pd[k][0] for k in range(3)] + [mm_long[mm] for _, mm in SFB_RATES[3:]]
     short_rows = [pd[k][1] for k in range(3)] + [mm_short[mm] for _, mm in SFB_RATES[3:]]
+
+    # minimp3 g_scf_mixed[8][40]: mixed-block band widths (long bands, then short bands x 3
+    # windows) and a 0. Huffman region1 of a mixed block starts after its first
+    # MIXED_REGION0 + 1 bands (ruling R7a); for MPEG-1 that is long band 8.
+    mixed_region1 = []
+    for i, row in enumerate(c_init(minimp3, "g_scf_mixed")):
+        check(row[-1] == 0, f"g_scf_mixed[{i}]: no terminating 0")
+        mixed_region1.append(starts(row[:-1], 576, f"g_scf_mixed[{i}]")[MIXED_REGION0 + 1])
+    check(len(mixed_region1) == 8, "g_scf_mixed: expected 8 rows")
+    mixed_region1 = [mixed_region1[mm] for _, mm in SFB_RATES]
+    check(mixed_region1[:3] == [r[MIXED_REGION0 + 1] for r in long_rows[:3]],
+          f"g_scf_mixed: MPEG-1 region1 {mixed_region1[:3]} != long band {MIXED_REGION0 + 1}")
 
     # minimp3 g_scf_partitions[3][28]: rows long, mixed, short; entries 0-3 are MPEG-1 groupings,
     # entries 4-27 the six 13818-3 nr_of_sfb rows of 4.
@@ -167,6 +181,15 @@ def gen_sfb(pdmp3, minimp3):
         "/// Short-block band starts (per window) for the header's sample rate.\n"
         "pub fn short(h: &Header) -> &'static [u16; 14] {\n"
         "    &SHORT[index(h)]\n"
+        "}\n"
+        "\n"
+        f"/// First line of Huffman region1 in a mixed block, for {rates} Hz: the end of the first\n"
+        f"/// {MIXED_REGION0 + 1} bands of the mixed layout (long bands, then short bands x 3 windows).\n"
+        f"pub static MIXED_REGION1: [u16; 9] = [{', '.join(map(str, mixed_region1))}];\n"
+        "\n"
+        "/// First line of Huffman region1 in a mixed block for the header's sample rate.\n"
+        "pub fn mixed_region1(h: &Header) -> usize {\n"
+        "    MIXED_REGION1[index(h)] as usize\n"
         "}\n"
     )
 

@@ -172,7 +172,7 @@ struct Shape {
 }
 
 #[rustfmt::skip]
-const SHAPES: [Shape; 7] = [
+const SHAPES: [Shape; 9] = [
     // 44.1 kHz long blocks: region1 at long band 8 (line 36), region2 at band 16 (line 162).
     Shape { name: "44k long", ver: 3, sr: 0, ws: false, bt: 0, mixed: false, r0: 7, r1: 7, starts: [36, 162] },
     // Pure short blocks: region1 at 3 x short band 3 = 36 (long band 9 would be 44); no region2.
@@ -186,6 +186,10 @@ const SHAPES: [Shape; 7] = [
     Shape { name: "8k short", ver: 0, sr: 2, ws: true, bt: 2, mixed: false, r0: 8, r1: 12, starts: [72, 576] },
     // 8 kHz long, region0_count 0, region1_count 0: long bands 1 (12) and 2 (24).
     Shape { name: "8k long", ver: 0, sr: 2, ws: false, bt: 0, mixed: false, r0: 0, r1: 0, starts: [12, 24] },
+    // LSF mixed blocks (R7a): region1 after the first 8 bands of the mixed layout (6 long bands,
+    // then short bands x 3 windows), not long band 8 (54 at 22.05 kHz, 108 at 8 kHz).
+    Shape { name: "22k mixed", ver: 2, sr: 0, ws: true, bt: 2, mixed: true, r0: 7, r1: 13, starts: [48, 576] },
+    Shape { name: "8k mixed", ver: 0, sr: 2, ws: true, bt: 2, mixed: true, r0: 7, r1: 13, starts: [64, 576] },
 ];
 
 /// Every shape, with every table in all three regions plus three mixed `table_select`

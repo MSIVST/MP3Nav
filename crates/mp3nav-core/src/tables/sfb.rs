@@ -62,3 +62,12 @@ pub fn long(h: &Header) -> &'static [u16; 23] {
 pub fn short(h: &Header) -> &'static [u16; 14] {
     &SHORT[index(h)]
 }
+
+/// First line of Huffman region1 in a mixed block, for 44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000 Hz: the end of the first
+/// 8 bands of the mixed layout (long bands, then short bands x 3 windows).
+pub static MIXED_REGION1: [u16; 9] = [36, 36, 36, 48, 48, 48, 48, 48, 64];
+
+/// First line of Huffman region1 in a mixed block for the header's sample rate.
+pub fn mixed_region1(h: &Header) -> usize {
+    MIXED_REGION1[index(h)] as usize
+}

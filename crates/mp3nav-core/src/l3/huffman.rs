@@ -24,9 +24,13 @@ pub fn decode(
 ) -> usize {
     let big = (2 * gc.big_values as usize).min(576);
     // Region1 and region2 starts (2.4.2.7). Pure short blocks: region1 after 3 short bands of
-    // each window, no region2. Otherwise long-band starts; a band past the table means 576.
-    let (r1, r2) = if gc.window_switching && gc.block_type == 2 && !gc.mixed_block {
+    // each window; mixed blocks: after the first 8 bands of the mixed layout (R7a); neither has
+    // a region2. Otherwise long-band starts; a band past the table means 576.
+    let short_blocks = gc.window_switching && gc.block_type == 2;
+    let (r1, r2) = if short_blocks && !gc.mixed_block {
         (3 * sfb::short(h)[3] as usize, 576)
+    } else if short_blocks {
+        (sfb::mixed_region1(h), 576)
     } else {
         let long = sfb::long(h);
         let start = |band: usize| long.get(band).map_or(576, |&l| l as usize);
