@@ -27,6 +27,58 @@ pub fn read(p: impl AsRef<std::path::Path>) -> Vec<u8> {
     std::fs::read(p).expect("readable file")
 }
 
+/// Header walk: (offset, header) of each whole frame, from the first sync on, each next frame
+/// searched for at the end of the previous one.
+pub fn frame_offsets(data: &[u8]) -> Vec<(usize, mp3nav_core::header::Header)> {
+    let mut v = Vec::new();
+    let mut pos = 0;
+    while let Some((off, h)) = mp3nav_core::header::find_frame(&data[pos..]) {
+        let at = pos + off;
+        if at + h.frame_len > data.len() {
+            break;
+        }
+        v.push((at, h));
+        pos = at + h.frame_len;
+    }
+    v
+}
+
+pub type FrameResult =
+    Result<(usize, mp3nav_core::decoder::FrameInfo), mp3nav_core::decoder::DecodeError>;
+
+/// One stream decoded call by call, advancing by `used`, until `Truncated` or the end.
+pub struct Run {
+    /// Interleaved PCM of the `Ok` frames.
+    pub pcm: Vec<i16>,
+    /// (input offset of the call, result) of every call before `Truncated`.
+    pub frames: Vec<(usize, FrameResult)>,
+    /// Calls made, the last `Truncated` one included.
+    pub calls: usize,
+}
+
+pub fn decode_run(dec: &mut mp3nav_core::decoder::Decoder, data: &[u8]) -> Run {
+    use mp3nav_core::decoder::DecodeError;
+    let mut run = Run { pcm: Vec::new(), frames: Vec::new(), calls: 0 };
+    let mut pcm = [0i16; 2 * 1152];
+    let mut pos = 0;
+    while pos < data.len() {
+        let d = dec.decode_frame(&data[pos..], &mut pcm);
+        run.calls += 1;
+        assert!(run.calls <= data.len() + 16, "no progress at {pos}");
+        if d.result == Err(DecodeError::Truncated) {
+            assert!(d.used <= data.len() - pos);
+            break;
+        }
+        assert!(d.used >= 1 && d.used <= data.len() - pos, "used {} at {pos}", d.used);
+        if let Ok((n, info)) = d.result {
+            run.pcm.extend_from_slice(&pcm[..n * info.channels as usize]);
+        }
+        run.frames.push((pos, d.result));
+        pos += d.used;
+    }
+    run
+}
+
 /// MSB-first bit writer for building synthetic bitstreams.
 #[derive(Default)]
 pub struct BitWriter {

@@ -1,0 +1,273 @@
+//! Layer III frame decoder (SPEC 6, 7): one frame per call, from the bitstream to PCM.
+//!
+//! Per frame (ISO/IEC 11172-3 2.4.3.4): header and side information; the main data appended to
+//! the bit reservoir; then per granule, for each channel scalefactors, Huffman decoding and
+//! requantisation, then stereo processing of the pair, then per channel the hybrid filter bank
+//! and the polyphase synthesis into interleaved PCM.
+//!
+//! Damaged input (SPEC 7): every frame whose header and length are valid enters the reservoir,
+//! even when it is dropped, so that the frames after it find their main data. A frame is `Bad`
+//! when its side information is invalid, when it references more reservoir than is held
+//! (starved), or when its `part2_3_length`s run past the main data held; filter state is then
+//! untouched. Scalefactor reads stop at `part2_3_length` (bits past it read as 0), and so does
+//! Huffman decoding.
+use crate::bits::BitReader;
+use crate::header::{self, Header, Layer, Mode, Version};
+use crate::l3::reservoir::Reservoir;
+use crate::l3::scalefactors::{self, Scalefactors};
+use crate::l3::sideinfo;
+use crate::l3::{huffman, hybrid, requant, stereo};
+use crate::synth::Synth;
+
+/// Description of a decoded frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameInfo {
+    pub channels: u8,
+    /// Hz.
+    pub sample_rate: u32,
+    /// bit/s.
+    pub bitrate: u32,
+    /// 1, 2 or 3.
+    pub layer: u8,
+    /// 0 = MPEG-1, 1 = MPEG-2, 2 = MPEG-2.5.
+    pub version: u8,
+    /// `None` for an unprotected frame; `Some(false)` when the CRC fails (the frame is still
+    /// decoded, ruling R26).
+    pub crc_ok: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeError {
+    /// No whole frame in the input; `used` = bytes before it.
+    Truncated,
+    /// Damaged, unsupported (Layers I and II until plan 2) or reservoir-starved frame, dropped.
+    Bad,
+    /// The PCM buffer holds fewer than samples x channels values; the frame is dropped.
+    SmallBuffer,
+}
+
+/// Result of one `Decoder::decode_frame` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decode {
+    /// Input bytes consumed: >= 1 for every result except `Truncated`.
+    pub used: usize,
+    /// Samples per channel and the frame's description, or why no PCM was written.
+    pub result: Result<(usize, FrameInfo), DecodeError>,
+}
+
+/// Decoder state of one stream: what persists across frames (reservoir, overlap, synthesis
+/// history) and the working buffers. All zero is a valid, freshly reset decoder.
+#[repr(C)]
+pub struct Decoder {
+    reservoir: Reservoir,
+    /// Requantised lines of each channel of the current granule (Q26).
+    xr: [[i32; 576]; 2],
+    /// Hybrid filter bank overlap of each channel.
+    overlap: [[[i32; 18]; 32]; 2],
+    synth: [Synth; 2],
+    /// Huffman values of one channel; after requantisation, the hybrid output (18 x 32 subband
+    /// samples) of one channel.
+    work: [i32; 576],
+    /// Scalefactors of each channel of the current granule (MPEG-1 granule 1 reuses granule 0's
+    /// through scfsi; stereo takes the right channel's).
+    sf: [Scalefactors; 2],
+}
+
+/// SPEC T6: decoder state of one stream.
+const _: () = assert!(size_of::<Decoder>() <= 24_576);
+
+/// Bytes copied for one scalefactor read: the longest scalefactor part is 36 values of 5 bits
+/// (LSF intensity right channel), 180 bits, plus up to 7 bits of offset in the first byte.
+const SF_BYTES: usize = 32;
+const _: () = assert!(36 * 5 + 7 <= 8 * SF_BYTES);
+
+impl Decoder {
+    pub fn new() -> Self {
+        Decoder {
+            reservoir: Reservoir::new(),
+            xr: [[0; 576]; 2],
+            overlap: [[[0; 18]; 32]; 2],
+            synth: [Synth::new(), Synth::new()],
+            work: [0; 576],
+            sf: [Scalefactors::default(); 2],
+        }
+    }
+
+    /// Drop the reservoir and the filter state (seek or stream change); the next frames that
+    /// reference earlier main data are `Bad`.
+    pub fn reset(&mut self) {
+        self.reservoir.reset();
+        self.overlap.as_flattened_mut().as_flattened_mut().fill(0);
+        for s in &mut self.synth {
+            s.reset();
+        }
+    }
+
+    /// Decodes the first frame at or after `input[0]`, skipping the junk before it, into
+    /// interleaved `pcm` (SPEC 6).
+    pub fn decode_frame(&mut self, input: &[u8], pcm: &mut [i16]) -> Decode {
+        let Some((at, h)) = header::find_frame(input) else {
+            // The last 3 bytes may start a header.
+            return Decode { used: input.len().saturating_sub(3), result: Err(DecodeError::Truncated) };
+        };
+        let Some(frame) = input.get(at..at + h.frame_len) else {
+            return Decode { used: at, result: Err(DecodeError::Truncated) };
+        };
+        Decode { used: at + h.frame_len, result: self.frame(frame, &h, pcm) }
+    }
+
+    fn frame(
+        &mut self,
+        frame: &[u8],
+        h: &Header,
+        pcm: &mut [i16],
+    ) -> Result<(usize, FrameInfo), DecodeError> {
+        if h.layer != Layer::III {
+            return Err(DecodeError::Bad);
+        }
+        let side_at = if h.protected { 6 } else { 4 };
+        let main_at = side_at + h.side_info_len();
+        let (Some(side), Some(main)) = (frame.get(side_at..main_at), frame.get(main_at..)) else {
+            return Err(DecodeError::Bad);
+        };
+        let si = sideinfo::parse(side, h);
+        // The main data enters the reservoir even when the frame is dropped (SPEC 6, 7).
+        let mdb = si.as_ref().map_or(0, |s| s.main_data_begin as usize);
+        let range = self.reservoir.push_frame(mdb, main);
+        let (Ok(si), Some(range)) = (si, range) else {
+            return Err(DecodeError::Bad);
+        };
+        let (nch, ngr) = (h.channels(), h.granules());
+        let bits: usize = si.gr[..ngr]
+            .iter()
+            .flat_map(|g| &g[..nch])
+            .map(|gc| gc.part2_3_length as usize)
+            .sum();
+        if bits > 8 * range.len() {
+            return Err(DecodeError::Bad);
+        }
+        let samples = 576 * ngr;
+        if pcm.len() < samples * nch {
+            return Err(DecodeError::SmallBuffer);
+        }
+        let Decoder { reservoir, xr, overlap, synth, work, sf } = self;
+        let Some(data) = reservoir.bytes().get(range) else {
+            return Err(DecodeError::Bad);
+        };
+        // LSF intensity stereo reads the right channel's scalefactors differently.
+        let intensity = h.mode == Mode::JointStereo && h.mode_extension & 1 != 0;
+        let mut start = 0;
+        for gr in 0..ngr {
+            let mut end = [0; 2];
+            for ch in 0..nch {
+                let gc = &si.gr[gr][ch];
+                let stop = start + gc.part2_3_length as usize;
+                let (s, at) = read_bounded(data, start, stop, |r| {
+                    if h.is_lsf() {
+                        scalefactors::read_lsf(r, gc, ch == 1 && intensity)
+                    } else {
+                        scalefactors::read_mpeg1(r, gc, &si.scfsi[ch], gr, &sf[ch])
+                    }
+                });
+                sf[ch] = s;
+                end[ch] = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
+                requant::requantize(work, end[ch], gc, &sf[ch], h, &mut xr[ch]);
+                start = stop;
+            }
+            if nch == 2 {
+                stereo::process(h, &si.gr[gr][1], &sf[1], xr, end);
+            }
+            for ch in 0..nch {
+                let (slots, _) = work.as_chunks_mut::<32>();
+                let Ok(out) = <&mut [[i32; 32]; 18]>::try_from(slots) else {
+                    return Err(DecodeError::Bad);
+                };
+                hybrid::hybrid(&mut xr[ch], &si.gr[gr][ch], h, &mut overlap[ch], out);
+                for (t, s) in out.iter().enumerate() {
+                    if let Some(p) = pcm.get_mut((gr * 576 + t * 32) * nch + ch..) {
+                        synth[ch].slot(s, p, nch);
+                    }
+                }
+            }
+        }
+        let info = FrameInfo {
+            channels: nch as u8,
+            sample_rate: h.sample_rate,
+            bitrate: h.bitrate,
+            layer: 3,
+            version: match h.version {
+                Version::Mpeg1 => 0,
+                Version::Mpeg2 => 1,
+                Version::Mpeg25 => 2,
+            },
+            crc_ok: header::crc_ok(frame, h),
+        };
+        Ok((samples, info))
+    }
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Runs `read` (a scalefactor read) on the bits of `data` from `start`, as if every bit from
+/// `stop` (where the granule's `part2_3_length` ends) on were 0, so that reads stop there
+/// (SPEC 7). Returns its result and the bit position after the read, at most `stop`.
+fn read_bounded<T>(
+    data: &[u8],
+    start: usize,
+    stop: usize,
+    read: impl FnOnce(&mut BitReader) -> T,
+) -> (T, usize) {
+    let first = start / 8;
+    let mut buf = [0u8; SF_BYTES];
+    let src = data.get(first..).unwrap_or(&[]);
+    let n = src.len().min(SF_BYTES);
+    buf[..n].copy_from_slice(&src[..n]);
+    // Clear the bits from `stop` on (MSB first): `keep` bits of byte i stay.
+    let limit = stop - 8 * first;
+    for (i, b) in buf.iter_mut().enumerate() {
+        let keep = limit.saturating_sub(8 * i);
+        if keep < 8 {
+            *b &= !(0xFFu8 >> keep);
+        }
+    }
+    let mut r = BitReader::at(&buf, start % 8);
+    let v = read(&mut r);
+    (v, (8 * first + r.pos()).min(stop))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scalefactor reads stop at `part2_3_length` (SPEC 7): the bits from `stop` on read as 0,
+    /// and the position after the read is at most `stop`.
+    #[test]
+    fn scalefactor_reads_stop_at_part2_3_length() {
+        let data = [0xFFu8; 40];
+        // 10 bits from bit 3: 10 ones, then zeros.
+        let (v, at) = read_bounded(&data, 3, 13, |r| r.read(16));
+        assert_eq!((v, at), (0xFFC0, 13));
+        // Within the bound, nothing changes.
+        let (v, at) = read_bounded(&data, 3, 40, |r| r.read(16));
+        assert_eq!((v, at), (0xFFFF, 19));
+        // An empty part2_3: every read is 0.
+        let (v, at) = read_bounded(&data, 300, 300, |r| r.read(32));
+        assert_eq!((v, at), (0, 300));
+        // A bound past the data: the bits past the end read as 0 too.
+        let (v, at) = read_bounded(&data[..2], 8, 400, |r| r.read(16));
+        assert_eq!((v, at), (0xFF00, 24));
+        // Every bit offset and length within one 32-byte window.
+        for start in 0..64 {
+            for len in 0..40 {
+                let (v, at) = read_bounded(&data, start, start + len, |r| r.read(32));
+                let ones = len.min(32);
+                assert_eq!(v, (!0u32).checked_shl(32 - ones as u32).unwrap_or(0), "{start} {len}");
+                assert_eq!(at, start + ones);
+            }
+        }
+    }
+}
