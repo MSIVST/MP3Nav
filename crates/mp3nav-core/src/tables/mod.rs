@@ -3,3 +3,4 @@
 
 pub mod sfb;
 pub mod huffman;
+pub mod imdct;

@@ -1,4 +1,5 @@
-"""Generate crates/mp3nav-core/src/tables/ from the pinned reference sources.
+"""Generate crates/mp3nav-core/src/tables/ from the pinned reference sources and, for the hybrid
+filter bank constants (imdct.rs), from the ISO formulas.
 
 usage: python -P tools/gen_tables.py REFS_DIR
 
@@ -6,8 +7,10 @@ REFS_DIR holds pdmp3.c and minimp3.h as fetched by tools/fetch_refs.py. Only tab
 taken from them (SPEC section 2). The output is deterministic. Exits non-zero if a cross-check
 fails, e.g. when PDMP3 and minimp3 disagree on an MPEG-1 scalefactor band table or a Huffman code.
 """
+import math
 import re
 import sys
+from decimal import ROUND_HALF_EVEN, Decimal, getcontext
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "crates" / "mp3nav-core" / "src" / "tables"
@@ -491,6 +494,164 @@ def gen_huffman(pdmp3, minimp3):
 
 
 # ---------------------------------------------------------------------------------------------
+# Hybrid filter bank constants (ISO 11172-3 2.4.3.4.10, SPEC 4.2): computed from the formulas,
+# not taken from a reference. 50-digit decimal arithmetic; pi, sin and cos are the recipes of
+# the Python `decimal` documentation, checked against `math`.
+
+IMDCT_DIGITS = 50
+# SPEC 4.2 alias-reduction constants c_i.
+ALIAS_C = ["-0.6", "-0.535", "-0.33", "-0.185", "-0.095", "-0.041", "-0.0142", "-0.0037"]
+
+
+def dec_pi():
+    getcontext().prec += 2
+    three = Decimal(3)
+    lasts, t, s, n, na, d, da = 0, three, 3, 1, 0, 0, 24
+    while s != lasts:
+        lasts = s
+        n, na = n + na, na + 8
+        d, da = d + da, da + 32
+        t = (t * n) / d
+        s += t
+    getcontext().prec -= 2
+    return +s
+
+
+def dec_cos(x):
+    getcontext().prec += 2
+    i, lasts, s, fact, num, sign = 0, 0, 1, 1, 1, 1
+    while s != lasts:
+        lasts = s
+        i += 2
+        fact *= i * (i - 1)
+        num *= x * x
+        sign *= -1
+        s += num / fact * sign
+    getcontext().prec -= 2
+    return +s
+
+
+def dec_sin(x):
+    getcontext().prec += 2
+    i, lasts, s, fact, num, sign = 1, 0, x, 1, x, 1
+    while s != lasts:
+        lasts = s
+        i += 2
+        fact *= i * (i - 1)
+        num *= x * x
+        sign *= -1
+        s += num / fact * sign
+    getcontext().prec -= 2
+    return +s
+
+
+def gen_imdct():
+    getcontext().prec = IMDCT_DIGITS
+    pi = dec_pi()
+    check(abs(float(pi) - math.pi) < 1e-15, "decimal pi")
+
+    def trig(num, den):
+        """(cos, sin) of pi num / den."""
+        x = pi * num / den
+        c, s = dec_cos(x), dec_sin(x)
+        check(abs(float(c) - math.cos(math.pi * num / den)) < 1e-15, f"cos(pi {num}/{den})")
+        check(abs(float(s) - math.sin(math.pi * num / den)) < 1e-15, f"sin(pi {num}/{den})")
+        return c, s
+
+    def q(x, bits, what):
+        """x in Q`bits`, rounded to nearest; Q31 values must not lie near a rounding tie, so
+        that a test rounding the f64 formula gets the same integer."""
+        v = x * (Decimal(2) ** bits)
+        r = int(v.to_integral_value(rounding=ROUND_HALF_EVEN))
+        check(bits != 31 or abs(abs(v - r) - Decimal("0.5")) > Decimal("1e-6"), f"{what}: Q31 tie")
+        return r
+
+    # Alias reduction (SPEC 4.2): cs = 1/sqrt(1 + c^2), ca = c/sqrt(1 + c^2), Q31.
+    cs, ca = [], []
+    for c in map(Decimal, ALIAS_C):
+        root = (1 + c * c).sqrt()
+        cs.append(q(1 / root, 31, f"cs({c})"))
+        ca.append(q(c / root, 31, f"ca({c})"))
+        check(abs(cs[-1] - round(2 ** 31 / math.sqrt(1 + float(c) ** 2))) <= 1, f"cs({c})")
+
+    # Rotations (cos, sin) of the fast IMDCT (DCT-IV of n/2 = 18 or 6 points through an n/4-point
+    # complex DFT), as angles pi num / den, in table order.
+    rot_groups = [
+        ("PRE18", "pre-twiddle of the 18-point DCT-IV, pi n/18, n = 1..8", [(n, 18) for n in range(1, 9)]),
+        ("W9", "9-point DFT twiddles W9^p = e^(-2 pi i p/9), 2 pi p/9, p = 1, 2, 4",
+         [(2 * p, 9) for p in (1, 2, 4)]),
+        ("POST18", "post-twiddle of the 18-point DCT-IV, pi (4m + 1)/72, m = 0..8",
+         [(4 * m + 1, 72) for m in range(9)]),
+        ("PRE6", "pre-twiddle of the 6-point DCT-IV, pi n/6, n = 1, 2", [(n, 6) for n in (1, 2)]),
+        ("POST6", "post-twiddle of the 6-point DCT-IV, pi (4m + 1)/24, m = 0..2",
+         [(4 * m + 1, 24) for m in range(3)]),
+    ]
+    rots, starts_at, docs = [], [], []
+    for name, doc, angles in rot_groups:
+        starts_at.append((name, len(rots)))
+        docs.append(doc)
+        for num, den in angles:
+            c, s = trig(num, den)
+            rots.append((c, s, f"pi {num}/{den}"))
+    sqrt3_2 = trig(1, 3)[1]
+
+    # Windows (11172-3 2.4.3.4.10.2): normal (block_type 0), start (1), stop (3), short (2, 12
+    # values, padded with 0).
+    def long_w(i):
+        return trig(2 * i + 1, 72)[1]  # sin(pi/36 (i + 1/2))
+
+    def short_w(i):
+        return trig(2 * i + 1, 24)[1]  # sin(pi/12 (i + 1/2))
+
+    one, zero = Decimal(1), Decimal(0)
+    normal = [long_w(i) for i in range(36)]
+    start = [long_w(i) for i in range(18)] + [one] * 6 + [short_w(i) for i in range(6, 12)] + [zero] * 6
+    stop = [zero] * 6 + [short_w(i) for i in range(6)] + [one] * 6 + [long_w(i) for i in range(18, 36)]
+    short = [short_w(i) for i in range(12)] + [zero] * 24
+    windows = [normal, start, stop, short]
+
+    out = ["// @generated by tools/gen_tables.py from the ISO formulas; do not edit.\n"
+           "//! Hybrid filter bank constants (ISO/IEC 11172-3 2.4.3.4.10; SPEC 4.2), computed from\n"
+           f"//! the formulas with {IMDCT_DIGITS}-digit decimal arithmetic and rounded to nearest. Sources:\n"
+           "//! PROVENANCE.md. Q31 values serve the i32 path, Q62 values the i64 path.\n\n"]
+    out.append("/// Alias reduction cs_i = 1/sqrt(1 + c_i^2), Q31, c = "
+               + ", ".join(ALIAS_C) + ".\n")
+    out.append(f"pub static CS: [i32; 8] = [{', '.join(map(str, cs))}];\n\n")
+    out.append("/// Alias reduction ca_i = c_i/sqrt(1 + c_i^2), Q31.\n")
+    out.append(f"pub static CA: [i32; 8] = [{', '.join(map(str, ca))}];\n\n")
+    for (name, at), doc in zip(starts_at, docs):
+        out.append(f"/// First `ROT31`/`ROT62` entry of the {doc}.\n")
+        out.append(f"pub const {name}: usize = {at};\n")
+    out.append("\n/// Rotations [cos t, sin t], Q31, at the angles listed above.\n")
+    out.append(f"pub static ROT31: [[i32; 2]; {len(rots)}] = [\n")
+    out.extend(f"    [{q(c, 31, w)}, {q(s, 31, w)}], // {w}\n" for c, s, w in rots)
+    out.append("];\n\n/// `ROT31` in Q62.\n")
+    out.append(f"pub static ROT62: [[i64; 2]; {len(rots)}] = [\n")
+    out.extend(f"    [{q(c, 62, w)}, {q(s, 62, w)}], // {w}\n" for c, s, w in rots)
+    out.append("];\n\n")
+    out.append(f"/// sqrt(3)/2 (3-point DFT), Q31 and Q62.\n"
+               f"pub const SQRT3_2_31: i32 = {q(sqrt3_2, 31, 'sqrt3/2')};\n"
+               f"pub const SQRT3_2_62: i64 = {q(sqrt3_2, 62, 'sqrt3/2')};\n\n")
+    for i, name in enumerate(["NORMAL", "START", "STOP", "SHORT"]):
+        out.append(f"pub const {name}: usize = {i};\n")
+    out.append("\n/// Windows by row `NORMAL` (sin(pi/36 (i + 1/2))), `START`, `STOP` and `SHORT`\n"
+               "/// (sin(pi/12 (i + 1/2)), i < 12), Q31 (1.0 = 2^31).\n")
+    out.append("pub static WIN31: [[u32; 36]; 4] = [\n")
+    for w in windows:
+        vals = [q(x, 31, "window") for x in w]
+        out.append("    [\n" + rust_rows([vals[i:i + 6] for i in range(0, 36, 6)], "        ")
+                   .replace("[", "").replace("],", ",") + "    ],\n")
+    out.append("];\n\n/// `WIN31` in Q62.\n")
+    out.append("pub static WIN62: [[i64; 36]; 4] = [\n")
+    for w in windows:
+        vals = [q(x, 62, "window") for x in w]
+        out.append("    [\n" + rust_rows([vals[i:i + 3] for i in range(0, 36, 3)], "        ")
+                   .replace("[", "").replace("],", ",") + "    ],\n")
+    out.append("];\n")
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------------------------
 
 def main():
     if len(sys.argv) != 2:
@@ -500,7 +661,11 @@ def main():
     pdmp3 = (refs / "pdmp3.c").read_text(encoding="latin-1")
     minimp3 = (refs / "minimp3.h").read_text(encoding="latin-1")
     try:
-        modules = {"sfb": gen_sfb(pdmp3, minimp3), "huffman": gen_huffman(pdmp3, minimp3)}
+        modules = {
+            "sfb": gen_sfb(pdmp3, minimp3),
+            "huffman": gen_huffman(pdmp3, minimp3),
+            "imdct": gen_imdct(),
+        }
     except CheckError as e:
         print(f"gen_tables: {e}", file=sys.stderr)
         return 1
