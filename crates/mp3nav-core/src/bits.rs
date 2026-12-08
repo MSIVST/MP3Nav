@@ -17,18 +17,20 @@ impl<'a> BitReader<'a> {
 
     /// Next `n` bits (n <= 32) without consuming them.
     pub fn peek(&self, n: u32) -> u32 {
-        let mut acc: u64 = 0;
-        let first = self.bit >> 3;
-        for i in 0..5 {
-            let b = self.data.get(first + i).copied().unwrap_or(0);
-            acc = (acc << 8) | b as u64;
-        }
-        // acc holds 40 bits starting at byte `first`; drop the leading consumed bits.
-        let shift = 40 - (self.bit & 7) as u32 - n;
         if n == 0 {
             return 0;
         }
-        ((acc >> shift) & ((1u64 << n) - 1)) as u32
+        // The 5 bytes from byte `first` (those past the end read as 0) hold the n bits from bit
+        // offset `o` < 8: they are the top n bits of the 32 bits from `o`. One range check
+        // covers all 5 bytes when they lie inside the data.
+        let first = self.bit >> 3;
+        let b: [u8; 5] = match self.data.get(first..first + 5) {
+            Some(&[b0, b1, b2, b3, b4]) => [b0, b1, b2, b3, b4],
+            _ => core::array::from_fn(|i| self.data.get(first + i).copied().unwrap_or(0)),
+        };
+        let o = (self.bit & 7) as u32;
+        let w = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) << o) | (b[4] as u32 >> (8 - o));
+        w >> (32 - n)
     }
 
     pub fn read(&mut self, n: u32) -> u32 {
