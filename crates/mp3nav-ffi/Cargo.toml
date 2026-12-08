@@ -7,7 +7,6 @@ version.workspace = true
 
 [lib]
 crate-type = ["staticlib"]
-test = false
 doctest = false
 
 [dependencies]

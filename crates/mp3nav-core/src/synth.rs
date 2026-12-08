@@ -66,6 +66,10 @@ impl Synth {
     /// `pcm[0]`, `pcm[stride]`, ..., `pcm[31 * stride]`, rounded to nearest (halves up) and
     /// saturated. A `stride` of 0 or a `pcm` of fewer than 31 x `stride` + 1 samples is refused
     /// (ruling R24): nothing is written and the state is unchanged. Never panics.
+    ///
+    /// Not inlined: at opt-level "s" the decoder inlined it, and its buffers and spills stayed
+    /// in the caller's frame below the IMDCT's i64 path, past SPEC T7's 2,048 bytes (2,104).
+    #[inline(never)]
     pub fn slot(&mut self, s: &[i32; 32], pcm: &mut [i16], stride: usize) {
         if stride == 0 || !stride.checked_mul(31).is_some_and(|n| n < pcm.len()) {
             return;

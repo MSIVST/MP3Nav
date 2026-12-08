@@ -1,0 +1,203 @@
+r"""ARM1176 gates of plan 1 (SPEC 1, 3, 7) from the run_bench.py results in RESULTS_DIR.
+
+RESULTS_DIR is build_arm.py's OUT (built with --thumb-harness). Besides manifest.json it must hold
+these run_bench.py outputs, for V = O3 and s (variant mp3nav_rs_V):
+  r_V.json          the files of tools/precision.py (the host precision gate): the Layer III valid
+                    fixtures valid/m1_*, m2_*, m25_*, container/*.mp3 and, if MP3NAV_MUSIC is set,
+                    the two music files
+  r_V_check.json    --check on valid/m1_cbr128_stereo_tone.mp3 and valid/m2_cbr64_22k_mono_sweep.mp3
+  r_damaged.json (O3), r_s_damaged.json: malformed/*.mp3, fuzz/*.mp3 and cve/*.mp3
+For V = O3 (bash; F = MP3NAV_FIXTURES, M = MP3NAV_MUSIC; for s, the last file is r_s_damaged.json):
+  R="python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V"
+  $R target/arm/r_$V.json $F/valid/m1_*.mp3 $F/valid/m2_*.mp3 $F/valid/m25_*.mp3 $F/container/*.mp3 \
+     $M/music_128k_stereo.mp3 $M/music_320k_stereo.mp3
+  $R target/arm/r_${V}_check.json $F/valid/m1_cbr128_stereo_tone.mp3 $F/valid/m2_cbr64_22k_mono_sweep.mp3 --check
+  $R target/arm/r_damaged.json $F/malformed/*.mp3 $F/fuzz/*.mp3 $F/cve/*.mp3
+
+Gates (plan 1 interim values of SPEC 1):
+  T1, T2   RMS <= 0.31 LSB and max <= 2 LSB against FFmpeg on every file of r_V.json
+  T3, T4   <= 23.8 and <= 28.2 M instructions per audio second on the 128 and 320 kbit/s music
+           files (skipped with a note when absent); T5 <= 33.8 for the worst single frame of any
+           file of r_V.json. Gated on mp3nav_rs_O3; mp3nav_rs_s is reported.
+  T6, T7   heap <= 24,576 B and stack <= 2,048 B in every run
+  T8       decoder code + tables (text + rodata + data) of mp3nav_rs_s: reported
+  check    block count = per-instruction count, and 0 unaligned accesses
+  SPEC 7   bounded work: max_call_instr <= 2,000,000 + 16 * file_len on every damaged file (the
+           run must complete; a PCM mismatch against FFmpeg is noted, not gated)
+  PCM      the ARM PCM equals the host decode_raw PCM on every file of r_V.json (emulated again
+           here: run_bench.py keeps no PCM)
+  Thumb    the PCM of <variant>_thumb (bench_main.c and the adapter built -mthumb) equals the
+           ARM harness's on the 2 check files
+Prints each gate with its value, then ARM GATES PASS or ARM GATES FAIL.
+
+usage: python -P tools/arm/gates.py RESULTS_DIR
+"""
+import importlib.util, json, pathlib, subprocess, sys, tempfile
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+MUSIC = ('music_128k_stereo.mp3', 'music_320k_stereo.mp3')
+CHECK = ('m1_cbr128_stereo_tone.mp3', 'm2_cbr64_22k_mono_sweep.mp3')
+RUNS = {'mp3nav_rs_O3': ('r_O3.json', 'r_O3_check.json', 'r_damaged.json'),
+        'mp3nav_rs_s': ('r_s.json', 'r_s_check.json', 'r_s_damaged.json')}
+GATED = 'mp3nav_rs_O3'
+RMS_GATE, MAX_GATE, T3, T4, T5, T6, T7 = 0.31, 2.0, 23.8, 28.2, 33.8, 24_576, 2_048
+WORK_BASE, WORK_PER_BYTE = 2_000_000, 16
+
+
+def module(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Gates:
+    ok = True
+
+    def gate(self, name, value, limit, passed, note=''):
+        self.ok &= bool(passed)
+        print(f'{name:30s} {value:>16} {limit:>12}  {"PASS" if passed else "FAIL"}  {note}'.rstrip())
+
+    def info(self, name, value, note=''):
+        print(f'{name:30s} {value:>16} {"reported":>12}        {note}'.rstrip())
+
+
+def load(g, path):
+    if not path.is_file():
+        g.gate(f'{path.name}', 'missing', 'present', False)
+        return {}
+    return json.loads(path.read_text())['files']
+
+
+def decoded(files, names):
+    """Names missing from the results or whose run failed (error, skipped, rc != 0)."""
+    return [n for n in names if n not in files or 'error' in files[n] or 'skipped' in files[n]
+            or files[n].get('rc') != 0]
+
+
+def speed_and_precision(g, v, files, names):
+    bad = decoded(files, names)
+    g.gate(f'{v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', not bad, ' '.join(bad))
+    ok = [n for n in names if n not in bad]
+    noref = [n for n in ok if 'rms_lsb' not in files[n]]
+    rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1), default=None)
+    mx = max(ok, key=lambda n: files[n].get('max_lsb', -1), default=None)
+    if rms is None:
+        return
+    g.gate(f'T1 {v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
+           not noref and files[rms]['rms_lsb'] <= RMS_GATE, f'{rms}' + (f'; no reference: {noref}' if noref else ''))
+    g.gate(f'T2 {v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
+           not noref and files[mx]['max_lsb'] <= MAX_GATE, mx)
+    for t, name, limit in (('T3', MUSIC[0], T3), ('T4', MUSIC[1], T4)):
+        if name not in ok:
+            print(f'{t} {v}: skipped, {name} not in the results (set MP3NAV_MUSIC)')
+        elif v == GATED:
+            g.gate(f'{t} {v} M instr/s', f'{files[name]["mips_avg"]:.2f}', f'<= {limit}',
+                   files[name]['mips_avg'] <= limit, name)
+        else:
+            g.info(f'{t} {v} M instr/s', f'{files[name]["mips_avg"]:.2f}', name)
+    peak = max(ok, key=lambda n: files[n]['mips_peak'])
+    if v == GATED:
+        g.gate(f'T5 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', f'<= {T5}',
+               files[peak]['mips_peak'] <= T5, peak)
+    else:
+        g.info(f'T5 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', peak)
+
+
+def check_runs(g, v, files):
+    bad = decoded(files, CHECK)
+    for n in CHECK:
+        if n in bad:
+            continue
+        r = files[n]
+        g.gate(f'check {v} count', f'{r["total"]}={r["icount"]}', 'equal', r.get('count_match') is True, n)
+        g.gate(f'check {v} unaligned', len(r['unaligned']), '0', not r['unaligned'], f'{n} {r["unaligned"][:3]}')
+    if bad:
+        g.gate(f'check {v} runs', ' '.join(bad), 'present', False)
+
+
+def bounded_work(g, v, files, names):
+    # A damaged file's run counts when it completed; a mismatch against the FFmpeg reference
+    # ('error' next to the run's fields, e.g. a Layer II file plan 1 drops) is only noted.
+    bad = [n for n in names if n not in files or 'skipped' in files[n] or files[n].get('rc') != 0
+           or 'max_call_instr' not in files[n]]
+    mismatch = [n for n in names if n not in bad and 'error' in files[n]]
+    over = [n for n in names if n not in bad
+            and files[n]['max_call_instr'] > WORK_BASE + WORK_PER_BYTE * files[n]['file_len']]
+    ok = [n for n in names if n not in bad]
+    worst = max(ok, key=lambda n: files[n]['max_call_instr'] / (WORK_BASE + WORK_PER_BYTE * files[n]['file_len']),
+                default=None)
+    note = f'worst {worst}: {files[worst]["max_call_instr"]} instr, {files[worst]["file_len"]} B' if worst else ''
+    g.gate(f'SPEC 7 {v} bounded work', f'{len(ok) - len(over)}/{len(names)}', 'all', not bad and not over,
+           note + (f'; failed {bad + over}' if bad or over else '')
+           + (f'; {len(mismatch)} without PCM comparable to FFmpeg' if mismatch else ''))
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    out = pathlib.Path(sys.argv[1])
+    precision = module(ROOT / 'tools' / 'precision.py')
+    run_bench = module(HERE / 'run_bench.py')
+    manifest = json.loads((out / 'manifest.json').read_text())
+    valid = precision.files()
+    damaged = sorted(p for d in ('malformed', 'fuzz', 'cve') for p in (precision.FIXTURES / d).glob('*.mp3'))
+    g = Gates()
+    print(f'{"gate":30s} {"value":>16} {"limit":>12}')
+    for v, (main_json, check_json, damaged_json) in RUNS.items():
+        files = load(g, out / main_json)
+        speed_and_precision(g, v, files, [p.name for p in valid])
+        runs = [files, load(g, out / check_json), load(g, out / damaged_json)]
+        check_runs(g, v, runs[1])
+        bounded_work(g, v, runs[2], [p.name for p in damaged])
+        rs = [r for f in runs for r in f.values() if 'heap' in r]
+        if rs:
+            heap, stack = max(r['heap'] for r in rs), max(r['stack'] for r in rs)
+            g.gate(f'T6 {v} heap (B)', heap, f'<= {T6}', heap <= T6, f'{len(rs)} runs')
+            g.gate(f'T7 {v} stack (B)', stack, f'<= {T7}', stack <= T7, f'{len(rs)} runs')
+        if v in manifest:
+            d = manifest[v]['sizes'].get('decoder', {})
+            g.info(f'{"T8" if v == "mp3nav_rs_s" else "size"} {v} (B)',
+                   d.get('text', 0) + d.get('rodata', 0) + d.get('data', 0),
+                   f'text {d.get("text", 0)} rodata {d.get("rodata", 0)} data {d.get("data", 0)} '
+                   f'bss {d.get("bss", 0)}; thumb code {manifest[v]["thumb_code"]}')
+
+    exe = precision.build()
+    arm = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = pathlib.Path(tmp) / 'host.raw'
+        for v in RUNS:
+            if v not in manifest:
+                g.gate(f'PCM {v} = host', 'not built', 'all', False)
+                continue
+            diff = []
+            for p in valid:
+                subprocess.run([str(exe), str(p), str(raw)], capture_output=True, check=True)
+                host = np.fromfile(raw, dtype='<i2')
+                r = run_bench.run(manifest[v], p.read_bytes())
+                arm[v, p.name] = r.get('pcm')
+                if r.get('pcm') is None or r['rc'] != 0 or not np.array_equal(r['pcm'], host):
+                    diff.append(p.name)
+            g.gate(f'PCM {v} = host', f'{len(valid) - len(diff)}/{len(valid)}', 'all', not diff, ' '.join(diff))
+
+    for v in RUNS:
+        t = v + '_thumb'
+        if t not in manifest:
+            g.gate(f'Thumb {t}', 'not built', 'built', False, 'build_arm.py OUT --thumb-harness')
+            continue
+        same = 0
+        for p in (q for q in valid if q.name in CHECK):
+            r = run_bench.run(manifest[t], p.read_bytes())
+            same += r.get('pcm') is not None and arm.get((v, p.name)) is not None \
+                and np.array_equal(r['pcm'], arm[v, p.name])
+        g.gate(f'Thumb {t} = ARM', f'{same}/{len(CHECK)}', 'all', same == len(CHECK) and manifest[t]['thumb_code'],
+               f'thumb code linked: {manifest[t]["thumb_code"]}')
+    print('ARM GATES PASS' if g.ok else 'ARM GATES FAIL')
+    return 0 if g.ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

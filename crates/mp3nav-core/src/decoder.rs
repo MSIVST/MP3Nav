@@ -157,35 +157,39 @@ impl Decoder {
         // LSF intensity stereo reads the right channel's scalefactors differently.
         let intensity = h.mode == Mode::JointStereo && h.mode_extension & 1 != 0;
         let mut start = 0;
-        for gr in 0..ngr {
+        // The per-granule and per-channel arrays are walked with iterators, not indexed by gr
+        // and ch: no bounds checks, so no panic path at any optimisation level (SPEC 3).
+        for (gr, gcs) in si.gr.iter().enumerate().take(ngr) {
             let mut end = [0; 2];
-            for ch in 0..nch {
-                let gc = &si.gr[gr][ch];
+            let chans = gcs.iter().zip(&si.scfsi).zip(sf.iter_mut());
+            let chans = chans.zip(xr.iter_mut()).zip(&mut end);
+            for (ch, ((((gc, scfsi), sf_ch), xr_ch), end_ch)) in chans.enumerate().take(nch) {
                 let stop = start + gc.part2_3_length as usize;
                 let (s, at) = read_bounded(data, start, stop, |r| {
                     if h.is_lsf() {
                         scalefactors::read_lsf(r, gc, ch == 1 && intensity)
                     } else {
-                        scalefactors::read_mpeg1(r, gc, &si.scfsi[ch], gr, &sf[ch])
+                        scalefactors::read_mpeg1(r, gc, scfsi, gr, sf_ch)
                     }
                 });
-                sf[ch] = s;
-                end[ch] = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
-                requant::requantize(work, end[ch], gc, &sf[ch], h, &mut xr[ch]);
+                *sf_ch = s;
+                *end_ch = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
+                requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
                 start = stop;
             }
             if nch == 2 {
-                stereo::process(h, &si.gr[gr][1], &sf[1], xr, end);
+                stereo::process(h, &gcs[1], &sf[1], xr, end);
             }
-            for ch in 0..nch {
+            let chans = xr.iter_mut().zip(gcs).zip(overlap.iter_mut()).zip(synth.iter_mut());
+            for (ch, (((xr_ch, gc), ov), syn)) in chans.enumerate().take(nch) {
                 let (slots, _) = work.as_chunks_mut::<32>();
                 let Ok(out) = <&mut [[i32; 32]; 18]>::try_from(slots) else {
                     return Err(DecodeError::Bad);
                 };
-                hybrid::hybrid(&mut xr[ch], &si.gr[gr][ch], h, &mut overlap[ch], out);
+                hybrid::hybrid(xr_ch, gc, h, ov, out);
                 for (t, s) in out.iter().enumerate() {
                     if let Some(p) = pcm.get_mut((gr * 576 + t * 32) * nch + ch..) {
-                        synth[ch].slot(s, p, nch);
+                        syn.slot(s, p, nch);
                     }
                 }
             }

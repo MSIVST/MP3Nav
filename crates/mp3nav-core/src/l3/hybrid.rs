@@ -43,6 +43,9 @@ const WIDE_FRAC: u32 = 8;
 
 /// Arithmetic of one IMDCT path. `i32`: Q26 values, Q31 constants, i64 products. `i64`: Q34
 /// values, Q62 constants, i128 products. Products are rounded to nearest, halves up.
+/// Every `r`, `w` and `i` passed lies inside its table. The implementations clamp them anyway:
+/// that changes nothing, but lets the compiler prove the indexing in range where they are not
+/// inlined (no panic path at any optimisation level, SPEC 3).
 trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> {
     const ZERO: Self;
     fn load(x: i32) -> Self;
@@ -68,12 +71,12 @@ impl Lane for i32 {
         ((self as i64 * SQRT3_2_31 as i64 + (1 << 30)) >> 31) as i32
     }
     fn rot(a: i32, b: i32, r: usize) -> (i32, i32) {
-        let [c, s] = ROT31[r];
+        let [c, s] = ROT31[r.min(ROT31.len() - 1)];
         let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
         (((a * c + b * s + (1 << 30)) >> 31) as i32, ((b * c - a * s + (1 << 30)) >> 31) as i32)
     }
     fn win(self, w: usize, i: usize) -> i64 {
-        (self as i64 * WIN31[w][i] as i64 + (1 << 30)) >> 31
+        (self as i64 * WIN31[w.min(SHORT)][i.min(35)] as i64 + (1 << 30)) >> 31
     }
 }
 
@@ -89,13 +92,13 @@ impl Lane for i64 {
         ((self as i128 * SQRT3_2_62 as i128 + (1 << 61)) >> 62) as i64
     }
     fn rot(a: i64, b: i64, r: usize) -> (i64, i64) {
-        let [c, s] = ROT62[r];
+        let [c, s] = ROT62[r.min(ROT62.len() - 1)];
         let (a, b, c, s) = (a as i128, b as i128, c as i128, s as i128);
         (((a * c + b * s + (1 << 61)) >> 62) as i64, ((b * c - a * s + (1 << 61)) >> 62) as i64)
     }
     fn win(self, w: usize, i: usize) -> i64 {
         const S: u32 = 62 + WIDE_FRAC;
-        ((self as i128 * WIN62[w][i] as i128 + (1 << (S - 1))) >> S) as i64
+        ((self as i128 * WIN62[w.min(SHORT)][i.min(35)] as i128 + (1 << (S - 1))) >> S) as i64
     }
 }
 
@@ -123,17 +126,22 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
         *a = dft3(v[n2], v[n2 + 3], v[n2 + 6]);
     }
     // W9^(n2 m1): W9^1, W9^2, W9^2, W9^4 (entries 0, 1, 1, 2 of the W9 group).
-    for (n2, m1, p) in [(1, 1, 0), (1, 2, 1), (2, 1, 1), (2, 2, 2)] {
-        let (re, im) = a[n2][m1];
-        a[n2][m1] = L::rot(re, im, W9 + p);
+    let [_, [_, a11, a12], [_, a21, a22]] = &mut a;
+    for (v, p) in [(a11, 0), (a12, 1), (a21, 1), (a22, 2)] {
+        *v = L::rot(v.0, v.1, W9 + p);
     }
     let mut y = [L::ZERO; 18];
     for m1 in 0..3 {
         for (m2, (re, im)) in dft3(a[0][m1], a[1][m1], a[2][m1]).into_iter().enumerate() {
             let m = m1 + 3 * m2;
             let (zr, zi) = L::rot(re, im, POST18 + m);
-            y[2 * m] = zr;
-            y[17 - 2 * m] = -zi;
+            // m <= 8; `get_mut` keeps this free of panic paths at every optimisation level.
+            if let Some(v) = y.get_mut(2 * m) {
+                *v = zr;
+            }
+            if let Some(v) = y.get_mut(17 - 2 * m) {
+                *v = -zi;
+            }
         }
     }
     y
@@ -181,6 +189,11 @@ fn put(out: &mut [[i32; 32]; 18], sb: usize, t: usize, v: i64) {
 }
 
 /// A long subband: 36-point IMDCT of `x`, window `w`, overlap-add.
+///
+/// Not inlined (nor `short_subband`): inlined, the i32 and i64 variants put their register
+/// spills into one frame of the caller, and the decoder's peak stack on ARM1176 grew past
+/// SPEC T7's 2,048 bytes (2,132; 1,532 out of line, with 3% fewer instructions).
+#[inline(never)]
 fn long_subband<L: Lane>(
     x: &[i32; 18],
     w: usize,
@@ -199,7 +212,8 @@ fn long_subband<L: Lane>(
 }
 
 /// A short subband: the 12-point IMDCTs of windows 0, 1, 2 (`x[w]`) at offsets 6, 12, 18 of
-/// the 36 values, overlap-add.
+/// the 36 values, overlap-add. Not inlined (see `long_subband`).
+#[inline(never)]
 fn short_subband<L: Lane>(
     x: &[[i32; 6]; 3],
     ov: &mut [i32; 18],

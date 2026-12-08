@@ -1,5 +1,7 @@
 //! Frame header parsing (ISO 11172-3 2.4.1.3, 13818-3 LSF, MPEG-2.5 extension).
 
+use core::num::NonZeroU32;
+
 use crate::crc::crc16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +132,19 @@ pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
         (_, Layer::I) => &BR_LSF_L1,
         _ => &BR_LSF_L23,
     };
-    let bitrate = table[br_idx - 1] as u32 * 1000;
+    // br_idx is 1..=14 here; `get` and the non-zero rate keep this function free of panic
+    // paths (SPEC 3), which the compiler cannot prove from the table contents.
+    let Some(&kbps) = table.get(br_idx - 1) else {
+        return Err(HeaderError::BadBitrate);
+    };
+    let bitrate = kbps as u32 * 1000;
     let sample_rate = match version {
         Version::Mpeg1 => SR_M1[sr_idx],
         Version::Mpeg2 => SR_M2[sr_idx],
         Version::Mpeg25 => SR_M25[sr_idx],
+    };
+    let Some(rate) = NonZeroU32::new(sample_rate) else {
+        return Err(HeaderError::BadSampleRate);
     };
     let mode = match b[3] >> 6 {
         0 => Mode::Stereo,
@@ -145,9 +155,9 @@ pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
     let mode_extension = (b[3] >> 4) & 3;
     let pad = padding as u32;
     let frame_len = match (layer, version) {
-        (Layer::I, _) => (12 * bitrate / sample_rate + pad) * 4,
-        (Layer::III, Version::Mpeg2 | Version::Mpeg25) => 72 * bitrate / sample_rate + pad,
-        _ => 144 * bitrate / sample_rate + pad,
+        (Layer::I, _) => (12 * bitrate / rate + pad) * 4,
+        (Layer::III, Version::Mpeg2 | Version::Mpeg25) => 72 * bitrate / rate + pad,
+        _ => 144 * bitrate / rate + pad,
     } as usize;
     Ok(Header {
         version,

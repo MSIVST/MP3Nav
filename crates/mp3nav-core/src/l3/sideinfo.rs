@@ -56,15 +56,14 @@ pub fn parse(side: &[u8], h: &Header) -> Result<SideInfo, SideInfoError> {
         (true, _) => 2,
     }) as u8;
     if !lsf {
-        for ch in 0..nch {
-            for band in 0..4 {
-                si.scfsi[ch][band] = r.read(1) != 0;
+        for scfsi in si.scfsi.iter_mut().take(nch) {
+            for s in scfsi {
+                *s = r.read(1) != 0;
             }
         }
     }
-    for gr in 0..h.granules() {
-        for ch in 0..nch {
-            let g = &mut si.gr[gr][ch];
+    for granule in si.gr.iter_mut().take(h.granules()) {
+        for g in granule.iter_mut().take(nch) {
             g.part2_3_length = r.read(12) as u16;
             g.big_values = r.read(9) as u16;
             if g.big_values > 288 {

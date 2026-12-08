@@ -37,12 +37,14 @@ impl Reservoir {
     pub fn push_frame(&mut self, main_data_begin: usize, frame_main: &[u8]) -> Option<Range<usize>> {
         let n = frame_main.len();
         if n > RESERVOIR_BYTES - MAX_HISTORY {
-            let tail = &frame_main[n.saturating_sub(RESERVOIR_BYTES)..];
-            self.buf[..tail.len()].copy_from_slice(tail);
-            self.len = tail.len() as u16;
+            let kept = n.min(RESERVOIR_BYTES);
+            self.buf[..kept].copy_from_slice(&frame_main[n - kept..]);
+            self.len = kept as u16;
             return None;
         }
-        let held = self.len as usize;
+        // `len` never exceeds the buffer; the clamp lets the compiler prove that (no panic path,
+        // SPEC 3).
+        let held = (self.len as usize).min(RESERVOIR_BYTES);
         let keep = held.min(MAX_HISTORY);
         self.buf.copy_within(held - keep..held, 0);
         self.buf[keep..keep + n].copy_from_slice(frame_main);

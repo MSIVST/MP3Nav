@@ -43,7 +43,9 @@ fn mul(x: i64, (m, sh): Factor) -> i32 {
 /// Intensity factors (kL, kR) of a legal position `p` (MPEG-1: p <= 6).
 fn factors(lsf: bool, intensity_scale: u32, p: u8) -> (Factor, Factor) {
     if !lsf {
-        let p = p as usize;
+        // `process` passes only legal MPEG-1 positions (0-6): the clamp changes nothing, but lets
+        // the compiler prove the indexing in range (no panic path, SPEC 3).
+        let p = (p as usize).min(6);
         return ((IS_RATIO[p], 0), (IS_RATIO[6 - p], 0));
     }
     // io^k = 2^(-j/4). slen <= 5 gives p <= 30, so j <= 30; the shift limit only keeps
@@ -101,16 +103,26 @@ impl Layout {
     }
 
     fn band(self, i: usize) -> Band {
+        // Edges k and k + 1 of a table. Every band below `len()` lies inside the tables; `get`
+        // keeps this free of panic paths (SPEC 3), and past the tables gives an empty band at 576.
+        let edges = |t: &[u16], k: usize| match t.get(k..k + 2) {
+            Some(&[lo, hi]) => (lo as usize, hi as usize),
+            _ => (576, 576),
+        };
         match self {
-            Layout::Long(t) => Band { lo: t[i] as usize, hi: t[i + 1] as usize, sfb: i, win: None },
+            Layout::Long(t) => {
+                let (lo, hi) = edges(t, i);
+                Band { lo, hi, sfb: i, win: None }
+            }
             Layout::Short(t) => {
                 let (b, w) = (i / 3, i % 3);
-                let width = (t[b + 1] - t[b]) as usize;
-                let lo = 3 * t[b] as usize + w * width;
+                let (start, next) = edges(t, b);
+                let width = next - start;
+                let lo = 3 * start + w * width;
                 Band { lo, hi: lo + width, sfb: b, win: Some(w) }
             }
             Layout::Mixed(t, n_long) => {
-                let (lo, hi) = (t[i] as usize, t[i + 1] as usize);
+                let (lo, hi) = edges(t, i);
                 match i.checked_sub(n_long) {
                     None => Band { lo, hi, sfb: i, win: None },
                     Some(k) => Band { lo, hi, sfb: 3 + k / 3, win: Some(k % 3) },
@@ -118,6 +130,27 @@ impl Layout {
             }
         }
     }
+}
+
+/// Sets window `win`'s entry of `a`, or every window's for a long band (`None`).
+fn set<T: Copy>(a: &mut [T; 3], win: Option<usize>, v: T) {
+    match win {
+        Some(w) => {
+            if let Some(x) = a.get_mut(w) {
+                *x = v;
+            }
+        }
+        None => *a = [v; 3],
+    }
+}
+
+/// Band `b`'s intensity position and that band's illegal value; `None` only for a band outside
+/// the scalefactor tables.
+fn position(sf: &Scalefactors, b: &Band) -> Option<(u8, u8)> {
+    Some(match b.win {
+        None => (*sf.l.get(b.sfb)?, *sf.illegal_l.get(b.sfb)?),
+        Some(w) => (*sf.s.get(b.sfb)?.get(w)?, *sf.illegal_s.get(b.sfb)?.get(w)?),
+    })
 }
 
 /// Stereo processing of one granule in place: `xr` = [left, right] in Q26, `end` = each
@@ -153,10 +186,7 @@ pub fn process(
     for i in 0..layout.len() {
         let b = layout.band(i);
         if right.get(b.lo..b.hi.min(rend)).is_some_and(|s| s.iter().any(|&v| v != 0)) {
-            match b.win {
-                Some(w) => bound[w] = i + 1,
-                None => bound = [i + 1; 3],
-            }
+            set(&mut bound, b.win, i + 1);
         }
     }
     let long_bound = bound[0].max(bound[1]).max(bound[2]);
@@ -167,23 +197,21 @@ pub fn process(
     let mut below = [None; 3];
     for i in 0..layout.len() {
         let b = layout.band(i);
+        // Lookups use `get` (no panic path, SPEC 3); a band outside the tables, which `Layout`
+        // never gives, would be not intensity-coded and change no line.
         let pos = if b.top() {
-            below[b.win.unwrap_or(0)]
+            below.get(b.win.unwrap_or(0)).copied().flatten()
         } else {
-            let (p, illegal) = match b.win {
-                None => (sf_right.l[b.sfb], sf_right.illegal_l[b.sfb]),
-                Some(w) => (sf_right.s[b.sfb][w], sf_right.illegal_s[b.sfb][w]),
-            };
-            let legal = if lsf { p < illegal } else { p < 7 };
-            let above = i >= b.win.map_or(long_bound, |w| bound[w]);
-            (above && legal).then_some(p)
+            let first = b.win.map_or(Some(long_bound), |w| bound.get(w).copied());
+            let above = first.is_some_and(|first| i >= first);
+            let legal = |(p, illegal): (u8, u8)| if lsf { p < illegal } else { p < 7 };
+            position(sf_right, &b).filter(|&pi| above && legal(pi)).map(|(p, _)| p)
         };
-        match b.win {
-            Some(w) => below[w] = pos,
-            None => below = [pos; 3],
-        }
+        set(&mut below, b.win, pos);
         let lines = b.lo..b.hi.min(limit).max(b.lo);
-        let (l, r) = (&mut left[lines.clone()], &mut right[lines]);
+        let (Some(l), Some(r)) = (left.get_mut(lines.clone()), right.get_mut(lines)) else {
+            continue;
+        };
         match pos {
             Some(p) => {
                 let (kl, kr) = factors(lsf, intensity_scale, p);
