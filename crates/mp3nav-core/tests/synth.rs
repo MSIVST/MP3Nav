@@ -133,6 +133,27 @@ fn stride_two_interleaves() {
     }
 }
 
+/// Strides other than 1 and 2 (their own code path in `slot`) write the stride-1 samples at
+/// multiples of the stride, into exactly 31 x stride + 1 samples, and nothing between them.
+#[test]
+fn other_strides_write_the_stride_one_samples() {
+    let mut rng = Rng(11);
+    for stride in [3, 4, 7] {
+        let (mut a, mut a1) = (Synth::new(), Synth::new());
+        for _ in 0..20 {
+            let s = rng.slot(ONE / 4);
+            let mut pcm = vec![JUNK; 31 * stride + 2];
+            a.slot(&s, &mut pcm[..31 * stride + 1], stride);
+            let want = run(&mut a1, &s);
+            for (i, &p) in pcm.iter().enumerate() {
+                let written = i % stride == 0 && i / stride < 32;
+                let expect = if written { want[i / stride] } else { JUNK };
+                assert_eq!(p, expect, "stride {stride}, sample {i}");
+            }
+        }
+    }
+}
+
 /// Ruling R24: a stride of 0 (or one whose 31 x stride overflows) or a slice shorter than
 /// 31 x stride + 1 (one sample short included) is refused without a panic: the slice stays
 /// untouched and the state unchanged, so the next 17 slots give the same PCM as on a twin that

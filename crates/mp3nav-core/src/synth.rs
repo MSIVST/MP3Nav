@@ -74,11 +74,28 @@ impl Synth {
         if stride == 0 || !stride.checked_mul(31).is_some_and(|n| n < pcm.len()) {
             return;
         }
-        let mut out = [0i16; 32];
-        self.slot_unrounded(s, |j, acc| out[j] = to_pcm(acc));
-        for (p, &v) in pcm.iter_mut().step_by(stride).zip(&out) {
-            *p = v;
+        match stride {
+            1 => self.slot_into::<1>(s, pcm),
+            2 => self.slot_into::<2>(s, pcm),
+            _ => {
+                let mut out = [0i16; 32];
+                self.slot_into::<1>(s, &mut out);
+                for (p, &v) in pcm.iter_mut().step_by(stride).zip(&out) {
+                    *p = v;
+                }
+            }
         }
+    }
+
+    /// `slot` with a stride of N, for a `pcm` of at least 31 N + 1 samples. The constant stride
+    /// lets every store go unchecked (its index is provably below 31 N + 1) and unconditional:
+    /// with a checked store, the compiler moved each sum into the store's branch and spilled
+    /// the history values both sums share (about 10% slower on ARM1176).
+    fn slot_into<const N: usize>(&mut self, s: &[i32; 32], pcm: &mut [i16]) {
+        let Some(pcm) = pcm.get_mut(..31 * N + 1) else {
+            return;
+        };
+        self.slot_unrounded(s, |j, acc| pcm[(j & 31) * N] = to_pcm(acc));
     }
 
     /// `slot` before rounding: `emit(j, acc)` once for each output j < 32, with acc in Q40
@@ -86,24 +103,25 @@ impl Synth {
     pub(crate) fn slot_unrounded(&mut self, s: &[i32; 32], mut emit: impl FnMut(usize, i64)) {
         let pos = (self.pos.wrapping_sub(1) & 15) as usize;
         self.pos = pos as u32;
-        dct32(s, &mut self.x[pos]);
-        self.x[pos + 16] = self.x[pos];
-        // Pairs of slots (2m old, 2m + 1 old) with row m of D (D_(64m)..D_(64m+63)).
+        let (new, copy) = self.x.split_at_mut(16);
+        dct32(s, &mut new[pos]);
+        copy_row(&mut copy[pos], &new[pos]);
+        // Pairs of slots (2m old, 2m + 1 old), with the taps of pair m in W[j][m]. The sums are
+        // exact (no overflow in i64), so the order of the products does not matter.
         let (ages, _) = self.x[pos..pos + 16].as_chunks::<2>();
-        let (rows, _) = D.as_chunks::<64>();
         let (mut out0, mut out16) = (0i64, 0i64);
-        for ([e, o], d) in ages.iter().zip(rows) {
-            out0 += e[16] as i64 * d[0] as i64 - o[16] as i64 * d[32] as i64;
-            out16 -= o[0] as i64 * d[48] as i64;
+        for ([e, o], w) in ages.iter().zip(&W[0]) {
+            out0 += e[16] as i64 * w[0] as i64 + o[16] as i64 * w[1] as i64;
+            out16 += o[0] as i64 * w[2] as i64;
         }
         emit(0, out0);
         emit(16, out16);
         for j in 1..16 {
             let (mut lo, mut hi) = (0i64, 0i64);
-            for ([e, o], d) in ages.iter().zip(rows) {
+            for ([e, o], w) in ages.iter().zip(&W[j]) {
                 let (a, b) = (e[16 + j] as i64, o[16 - j] as i64);
-                lo += a * d[j] as i64 - b * d[32 + j] as i64;
-                hi -= a * d[32 - j] as i64 + b * d[64 - j] as i64;
+                lo += a * w[0] as i64 + b * w[1] as i64;
+                hi += a * w[2] as i64 + b * w[3] as i64;
             }
             emit(j, lo);
             emit(32 - j, hi);
@@ -111,9 +129,45 @@ impl Synth {
     }
 }
 
-/// Q40 (2^25 per LSB) to PCM: rounded to nearest, halves up, saturated.
+/// The window taps of D in the order `slot_unrounded` reads them, signs folded in (module
+/// docs): for pair m, W[j][m] = [D_(64m+j), -D_(64m+32+j), -D_(64m+32-j), -D_(64m+64-j)] for
+/// 0 < j < 16, so that out_j sums a_m W[j][m][0] + b_m W[j][m][1] and out_(32-j) sums
+/// a_m W[j][m][2] + b_m W[j][m][3]; W[0][m] = [D_64m, -D_(64m+32), -D_(64m+48), 0] for out_0
+/// and out_16. Each a_m and b_m then feeds both of its outputs at once.
+static W: [[[i32; 4]; 8]; 16] = window_taps(&D);
+
+const fn window_taps(d: &[i32; 512]) -> [[[i32; 4]; 8]; 16] {
+    let mut w = [[[0; 4]; 8]; 16];
+    let mut m = 0;
+    while m < 8 {
+        let r = 64 * m;
+        w[0][m] = [d[r], -d[r + 32], -d[r + 48], 0];
+        let mut j = 1;
+        while j < 16 {
+            w[j][m] = [d[r + j], -d[r + 32 + j], -d[r + 32 - j], -d[r + 64 - j]];
+            j += 1;
+        }
+        m += 1;
+    }
+    w
+}
+
+/// Every |D| is below 2^20, so a window sum (16 products with an i32 X) stays below 2^55.
+const _: () = {
+    let mut i = 0;
+    while i < D.len() {
+        assert!(D[i] > -(1 << 20) && D[i] < 1 << 20);
+        i += 1;
+    }
+};
+
+/// Q40 (2^25 per LSB) to PCM: rounded to nearest, halves up, saturated, for |acc| < 2^56
+/// (every window sum, see above).
 fn to_pcm(acc: i64) -> i16 {
-    ((acc + (1 << 24)) >> 25).clamp(i16::MIN as i64, i16::MAX as i64) as i16
+    // Below 2^56, (acc + 2^24) >> 25 fits an i32, so its low word is exact, and the clamp is an
+    // i32 one (one `ssat` on ARMv6) instead of an i64 one.
+    let v = ((acc + (1 << 24)) >> 25) as i32;
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
 /// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
@@ -122,14 +176,21 @@ fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
     let bits = 32 - s.iter().fold(0, |m, v| m | v.unsigned_abs()).leading_zeros();
     let shift = bits.saturating_sub(DCT_INPUT_BITS);
     // Q26 to Q24 >> shift, rounded (halves up): floor((floor(v / 2^(shift + 1)) + 1) / 2).
-    let y = dct2_32(&s.map(|v| ((v >> (shift + 1)) + 1) >> 1));
-    if shift == 0 {
-        *x = y;
-    } else {
-        for (x, &y) in x.iter_mut().zip(&y) {
-            *x = ((y as i64) << shift).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    *x = dct2_32(&s.map(|v| ((v >> (shift + 1)) + 1) >> 1));
+    if shift != 0 {
+        for x in x.iter_mut() {
+            *x = ((*x as i64) << shift).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         }
     }
+}
+
+/// `dst = src` in two 64-byte halves, which compile to inline load/store-multiples rather
+/// than a call to a word-by-word memcpy.
+fn copy_row(dst: &mut [i32; 32], src: &[i32; 32]) {
+    let (d0, d1) = dst.split_at_mut(16);
+    let (s0, s1) = src.split_at(16);
+    d0.copy_from_slice(s0);
+    d1.copy_from_slice(s1);
 }
 
 /// Arithmetic of the DCT graph: `i32` in the decoder (Q24 values, Q31 constants, 64-bit
