@@ -3,7 +3,9 @@
 A clean-room MPEG audio decoder in Rust for bare-metal ARM1176 firmware, to replace MP3Nav (hardened
 Rockbox libMAD, GPL). It keeps MP3Nav's C interface. Licence: MIT OR Apache-2.0.
 
-**Status (2026-12-02):** specification and the first implementation plan. No decoder code yet.
+**Status (2026-12-08):** plan 1 implemented: the Layer III frame decoder (MPEG-1, 2, 2.5), the C
+frame API (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`), and host and ARM1176 test tooling.
+Precision, memory and damaged-input targets are met; the speed targets are not yet (see below).
 
 | Document | Content |
 |---|---|
@@ -22,12 +24,41 @@ optimisation level, and that a panic-free link can be proven.
 **Clean-room rule:** decoder code is written only from the ISO standards and the public-domain
 sources named in `spec/SPEC.md` §2. Read §2 before contributing.
 
+## Measured (plan 1, 2026-12-08)
+
+Instruction counts in emulation (Unicorn, CPU model ARM1176), not hardware cycles: multiplies, loads
+with interlocks and taken branches cost more than one cycle on the real core. Build `mp3nav_rs_O3`
+(profile `release`) unless noted; `mp3nav_rs_s` is profile `release-size` (opt-level "s").
+
+| # | Target (plan 1 gate) | Measured | Files | Result |
+|---|---|---|---|---|
+| T1 | RMS error vs FFmpeg float ≤ 0.31 LSB | 0.2896 worst (`m1_cbr192_joint_sweep`) | the 22 files of the host gate: Layer III `valid/` (12), `container/` (8), 2 music excerpts | pass |
+| T2 | Worst sample error ≤ 2 LSB | 0.68 (`m25_cbr32_11k_joint_sweep`) | same 22 | pass |
+| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 28.56 (`-s`: 42.42); Helix 11.9 | `music_128k_stereo.mp3` | **fail** |
+| T4 | ≤ 28.2, 320 kbit/s music | 33.96 (`-s`: 52.25); Helix 14.1 | `music_320k_stereo.mp3` | **fail** |
+| T5 | Worst single frame ≤ 33.8 M instr/s | 37.71 (`music_320k_stereo`); 38.15 reported on a false sync inside ID3v2 album art (`id3v24_art_footer_vbr2_v1`), timed by the harness at the stream's channel count and rate | same 22 | **fail** |
+| T6 | Decoder state ≤ 24,576 B | 22,024 (`mp3nav_frame_memsize()`; `Decoder` is 22,020) | every run | pass |
+| T7 | Peak stack ≤ 2,048 B | 1,696 (`-s`: 1,828), including the adapter's frames; 1,532 unless the IMDCT takes its i64 path | every run (53 per build) | pass |
+| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | 45,508 (text 29,468, rodata 16,040); `O3`: 70,332 | `mp3nav_rs_s` link map | reported |
+| §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length | worst 785,418 instructions (0.33 of its limit); `-s` 0.51 | `malformed/`, `fuzz/`, `cve/` (29 files; the 4 Layer II files are dropped until plan 2) | pass |
+| §3 | No panic path, no unaligned access, Thumb callers | both builds link with the panic probe; 0 unaligned accesses; Thumb-harness PCM = ARM-harness PCM | `--check` and Thumb runs on 2 files | pass |
+
+The ARM PCM equals the host `decode_raw` PCM on all 22 files, in both builds. Where the instructions
+go (128 kbit/s music, `O3`): synthesis 42% (12.1 M/s), hybrid filter bank 26% (7.5), Huffman 12%
+(3.4), requantisation 9% (2.5), stereo 4% (1.1), memory copies 6% (1.8). The IMDCT's i64 path is
+never taken on the music excerpts and the 12 `valid/` fixtures; damaged data (CVE files, overflowing
+`big_values`, the false sync in album art) takes it.
+
 ## Commands
 
 ```
 cargo test -p mp3nav-core                 # host tests (fixtures: MP3NAV_FIXTURES)
+cargo test -p mp3nav-ffi                  # C API argument handling on the host
+python -P tools/precision.py              # host precision gate (T1, T2) against FFmpeg
 python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
+python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (nightly, Arm GNU 14.2)
+python -P tools/arm/gates.py target/arm   # ARM gates, after the run_bench.py runs listed in its docstring
 ```
 
-Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib, ARM only, not built on host).
+Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib for ARM; host tests only).
 Provenance of every table and algorithm: `PROVENANCE.md`.
