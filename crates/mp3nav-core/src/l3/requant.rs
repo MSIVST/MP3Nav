@@ -77,8 +77,10 @@ fn line(v: i32, e4: i32) -> i32 {
     } else {
         ((p >> (s - 1)) + 1) >> 1
     };
-    let mag = mag.min(1 << 31) as i64;
-    (if v < 0 { -mag } else { mag }).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    // mag <= 2^31: negated it is at least i32::MIN (2^31 as i32 is i32::MIN, its own negation),
+    // and positive it clamps to i32::MAX. In 32 bits, the same as an i64 clamp.
+    let mag = mag.min(1 << 31) as u32;
+    if v < 0 { (mag as i32).wrapping_neg() } else { mag.min(i32::MAX as u32) as i32 }
 }
 
 /// e4 of long band `b`.
