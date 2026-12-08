@@ -88,8 +88,8 @@ fn long_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize) -> i32 {
     gc.global_gain as i32 - 210 - (scf << (1 + gc.scalefac_scale as u32))
 }
 
-/// e4 of short band `b`, window `w`. Bands without a scalefactor (12, and 13 of the 8 kHz mixed
-/// layout) use 0.
+/// e4 of short band `b`, window `w`. Band 12 has no scalefactor (it stays 0); `b` past 12, which
+/// only the empty padding bands of `sfb::mixed` reach, uses 0.
 fn short_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize, w: usize) -> i32 {
     let scf = sf.s.get(b).and_then(|s| s.get(w)).copied().unwrap_or(0) as i32;
     let sbg = gc.subblock_gain.get(w).copied().unwrap_or(0) as i32;

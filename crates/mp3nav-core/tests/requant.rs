@@ -1,5 +1,5 @@
 //! Layer III requantisation (ISO/IEC 11172-3 2.4.3.4.7; SPEC 4.2, 5) and the mixed-block band
-//! layout it walks (ruling R12a).
+//! layout it walks (ruling R12b).
 use mp3nav_core::header::*;
 use mp3nav_core::l3::requant::requantize;
 use mp3nav_core::l3::scalefactors::{PRETAB, Scalefactors};
@@ -72,8 +72,8 @@ impl Rng {
 /// The f64 model of SPEC 4.2 without the |is|^(4/3) factor: the gain of every line, walking the
 /// band layout of `block`. Long: 2^((global_gain - 210)/4) * 2^(-m (scalefac_l + preflag pretab));
 /// short: 2^((global_gain - 210 - 8 subblock_gain[w])/4) * 2^(-m scalefac_s[w]); m = 0.5 or 1.
-/// Mixed (R12a): the first `mixed_long_bands` bands of `sfb::mixed` are long sfb 0.., the rest
-/// are short sfb 3.. by window; a short sfb past 12 has no scalefactor.
+/// Mixed (R12b): the first `mixed_long_bands` bands of `sfb::mixed` are long sfb 0.., the rest
+/// are short sfb 3.. by window (empty padding bands past sfb 12).
 fn gains(h: &Header, gc: &GranuleChannel, sf: &Scalefactors, block: Block) -> Vec<f64> {
     let m = if gc.scalefac_scale { 1.0 } else { 0.5 };
     let g = gc.global_gain as f64 - 210.0;
@@ -326,21 +326,10 @@ fn mixed_layout() {
         assert!(st.windows(2).all(|w| w[0] <= w[1]), "{rate}: {st:?}");
         assert_eq!(*st.last().unwrap(), 576, "{rate}");
         assert_eq!(sfb::mixed_long_subbands(&h), if rate == 8_000 { 4 } else { 2 }, "{rate}");
-        if rate == 8_000 {
-            // minimp3 g_scf_mixed row 1 (R12a), summed to starts.
-            let want: [u16; 40] = [
-                0, 12, 24, 36, 40, 44, 48, 56, 64, 72, 84, 96, 108, 124, 140, 156, 176, 196, 216,
-                240, 264, 288, 316, 344, 372, 408, 444, 480, 482, 484, 486, 488, 490, 492, 494, 496,
-                498, 524, 550, 576,
-            ];
-            assert_eq!(st, &want);
-            continue;
-        }
-        // Elsewhere: long bands 0..n_long up to line 36, then short sfb 3..12 by window, as in
-        // the pure short layout from line 36 on; 576 after the last band.
+        // R12b at every rate: long bands 0..n_long, then short sfb 3..12 by window, as in the
+        // pure short layout from short band 3 on; 576 after the last band.
         let (long, short) = (sfb::long(&h), sfb::short(&h));
         assert_eq!(st[..=n_long], long[..=n_long], "{rate}");
-        assert_eq!(st[n_long], 36, "{rate}");
         let mut want = Vec::new();
         for b in 3..13 {
             let width = short[b + 1] - short[b];
@@ -351,5 +340,97 @@ fn mixed_layout() {
         want.push(576);
         want.resize(st.len() - n_long, 576);
         assert_eq!(st[n_long..], want[..], "{rate}");
+    }
+}
+
+/// R12b by hand, by rate as in `RATES`: the long/short split of a mixed block (long band
+/// n_long = 3 x short band 3 = 18 x long subbands) and Huffman region1 (the end of the first
+/// 8 bands, R7a). MPEG-1: 8 long bands up to line 36, region1 36. 22.05-12 kHz: 6 long bands of
+/// 6 lines, then short sfb 3 (6 lines) in windows 0 and 1: 36 + 12 = 48. 8 kHz: 6 long bands of
+/// 12 lines, then short sfb 3 (12 lines) in windows 0 and 1: 72 + 24 = 96.
+const MIXED_SPLIT: [usize; 9] = [36, 36, 36, 36, 36, 36, 36, 36, 72];
+const MIXED_REGION1: [usize; 9] = [36, 36, 36, 48, 48, 48, 48, 48, 96];
+
+#[test]
+fn mixed_split_all_rates() {
+    for (k, h) in headers().enumerate() {
+        let (rate, n_long, split) = (h.sample_rate, sfb::mixed_long_bands(&h), MIXED_SPLIT[k]);
+        assert_eq!(sfb::long(&h)[n_long] as usize, split, "{rate}: long band {n_long}");
+        assert_eq!(3 * sfb::short(&h)[3] as usize, split, "{rate}: 3 x short band 3");
+        assert_eq!(18 * sfb::mixed_long_subbands(&h), split, "{rate}: long subbands");
+        assert_eq!(sfb::mixed(&h)[n_long] as usize, split, "{rate}: mixed layout");
+        assert_eq!(sfb::mixed_region1(&h), MIXED_REGION1[k], "{rate}: Huffman region1");
+    }
+}
+
+/// A scalefactor of a mixed block: long band, or short band and window.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    L(usize),
+    S(usize, usize),
+}
+use Slot::{L, S};
+
+/// MPEG-2.5 8 kHz mixed block (R12b) by hand: the lines (before reordering) of each band. Long
+/// sfb 0-5 are 12 lines each, so the long part is lines 0-71 (4 subbands). Then short sfb 3-12,
+/// windows 0, 1, 2 in turn, 12, 16, 20, 24, 28, 36, 2, 2, 2 and 26 lines per window (the 8 kHz
+/// short widths are 8, 8, 8, 12, 16, ...). Nothing after short sfb 12: there is no sfb 13.
+#[rustfmt::skip]
+const MIXED_8K: [(usize, usize, Slot); 36] = [
+    (0, 12, L(0)), (12, 24, L(1)), (24, 36, L(2)), (36, 48, L(3)), (48, 60, L(4)), (60, 72, L(5)),
+    (72, 84, S(3, 0)), (84, 96, S(3, 1)), (96, 108, S(3, 2)),
+    (108, 124, S(4, 0)), (124, 140, S(4, 1)), (140, 156, S(4, 2)),
+    (156, 176, S(5, 0)), (176, 196, S(5, 1)), (196, 216, S(5, 2)),
+    (216, 240, S(6, 0)), (240, 264, S(6, 1)), (264, 288, S(6, 2)),
+    (288, 316, S(7, 0)), (316, 344, S(7, 1)), (344, 372, S(7, 2)),
+    (372, 408, S(8, 0)), (408, 444, S(8, 1)), (444, 480, S(8, 2)),
+    (480, 482, S(9, 0)), (482, 484, S(9, 1)), (484, 486, S(9, 2)),
+    (486, 488, S(10, 0)), (488, 490, S(10, 1)), (490, 492, S(10, 2)),
+    (492, 494, S(11, 0)), (494, 496, S(11, 1)), (496, 498, S(11, 2)),
+    (498, 524, S(12, 0)), (524, 550, S(12, 1)), (550, 576, S(12, 2)),
+];
+
+#[test]
+fn mixed_8k_by_hand() {
+    let h = hdr(0, 2);
+    assert_eq!((h.sample_rate, sfb::mixed_long_bands(&h)), (8_000, 6));
+    // The layout: these 36 bands, then only empty padding (no short sfb 13).
+    let st = sfb::mixed(&h);
+    for (b, &(lo, hi, slot)) in MIXED_8K.iter().enumerate() {
+        assert_eq!((st[b] as usize, st[b + 1] as usize), (lo, hi), "band {b} ({slot:?})");
+    }
+    assert!(st[MIXED_8K.len()..].iter().all(|&s| s == 576), "{st:?}");
+
+    // Requantisation of 1.0 on every line, with m = 1 so a scalefactor of 1 halves a line and a
+    // subblock_gain of 1 quarters it. Each transmitted scalefactor (long sfb 0-5, short sfb 3-11)
+    // reaches exactly its own lines; each subblock_gain exactly its window's short lines, short
+    // sfb 12 included, and never the long part.
+    let mut gc = gc_for(Block::Mixed);
+    gc.global_gain = 210;
+    gc.scalefac_scale = true;
+    let is = [1; 576];
+    let mut xr = [0; 576];
+    for &(lo, hi, slot) in MIXED_8K.iter().filter(|e| !matches!(e.2, S(12, _))) {
+        let mut sf = Scalefactors::default();
+        match slot {
+            L(b) => sf.l[b] = 1,
+            S(b, w) => sf.s[b][w] = 1,
+        }
+        requantize(&is, 576, &gc, &sf, &h, &mut xr);
+        for (i, &x) in xr.iter().enumerate() {
+            let want = if (lo..hi).contains(&i) { 1 << 25 } else { 1 << 26 };
+            assert_eq!(x, want, "{slot:?} (lines {lo}..{hi}): line {i}");
+        }
+    }
+    for win in 0..3 {
+        gc.subblock_gain = [0; 3];
+        gc.subblock_gain[win] = 1;
+        requantize(&is, 576, &gc, &Scalefactors::default(), &h, &mut xr);
+        for &(lo, hi, slot) in &MIXED_8K {
+            let want = if matches!(slot, S(_, w) if w == win) { 1 << 24 } else { 1 << 26 };
+            for (i, &x) in xr.iter().enumerate().take(hi).skip(lo) {
+                assert_eq!(x, want, "subblock_gain[{win}], {slot:?}: line {i}");
+            }
+        }
     }
 }

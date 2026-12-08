@@ -186,10 +186,11 @@ const SHAPES: [Shape; 9] = [
     Shape { name: "8k short", ver: 0, sr: 2, ws: true, bt: 2, mixed: false, r0: 8, r1: 12, starts: [72, 576] },
     // 8 kHz long, region0_count 0, region1_count 0: long bands 1 (12) and 2 (24).
     Shape { name: "8k long", ver: 0, sr: 2, ws: false, bt: 0, mixed: false, r0: 0, r1: 0, starts: [12, 24] },
-    // LSF mixed blocks (R7a): region1 after the first 8 bands of the mixed layout (6 long bands,
-    // then short bands x 3 windows), not long band 8 (54 at 22.05 kHz, 108 at 8 kHz).
+    // LSF mixed blocks (R7a, R12b): region1 after the first 8 bands of the mixed layout (6 long
+    // bands, then short sfb 3 in windows 0 and 1), not long band 8 (54 at 22.05 kHz, 108 at
+    // 8 kHz). 22.05 kHz: 6 x 6 + 2 x 6 = 48. 8 kHz: 6 x 12 + 2 x 12 = 96.
     Shape { name: "22k mixed", ver: 2, sr: 0, ws: true, bt: 2, mixed: true, r0: 7, r1: 13, starts: [48, 576] },
-    Shape { name: "8k mixed", ver: 0, sr: 2, ws: true, bt: 2, mixed: true, r0: 7, r1: 13, starts: [64, 576] },
+    Shape { name: "8k mixed", ver: 0, sr: 2, ws: true, bt: 2, mixed: true, r0: 7, r1: 13, starts: [96, 576] },
 ];
 
 /// Every shape, with every table in all three regions plus three mixed `table_select`
