@@ -64,10 +64,12 @@ impl Synth {
 
     /// One time slot: the subband samples `s` (Q26, frequency inversion applied) to PCM in
     /// `pcm[0]`, `pcm[stride]`, ..., `pcm[31 * stride]`, rounded to nearest (halves up) and
-    /// saturated. Panics if `stride` is 0 or `pcm` holds fewer than 31 x `stride` + 1 samples.
+    /// saturated. A `stride` of 0 or a `pcm` of fewer than 31 x `stride` + 1 samples is refused
+    /// (ruling R24): nothing is written and the state is unchanged. Never panics.
     pub fn slot(&mut self, s: &[i32; 32], pcm: &mut [i16], stride: usize) {
-        let fits = stride.checked_mul(31).is_some_and(|n| n < pcm.len());
-        assert!(stride > 0 && fits, "stride 0 or pcm too short");
+        if stride == 0 || !stride.checked_mul(31).is_some_and(|n| n < pcm.len()) {
+            return;
+        }
         let mut out = [0i16; 32];
         self.slot_unrounded(s, |j, acc| out[j] = to_pcm(acc));
         for (p, &v) in pcm.iter_mut().step_by(stride).zip(&out) {

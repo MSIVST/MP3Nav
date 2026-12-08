@@ -133,11 +133,28 @@ fn stride_two_interleaves() {
     }
 }
 
-/// A slice one sample short of 31 x stride + 1 is refused, not filled with 31 samples.
+/// Ruling R24: a stride of 0 (or one whose 31 x stride overflows) or a slice shorter than
+/// 31 x stride + 1 (one sample short included) is refused without a panic: the slice stays
+/// untouched and the state unchanged, so the next 17 slots give the same PCM as on a twin that
+/// never saw the bad call.
 #[test]
-#[should_panic(expected = "pcm too short")]
-fn short_pcm_panics() {
-    Synth::new().slot(&[0; 32], &mut [0; 62], 2);
+fn bad_pcm_is_refused() {
+    let mut rng = Rng(42);
+    for (len, stride) in [(62, 2), (31, 1), (0, 1), (64, 0), (64, usize::MAX)] {
+        let (mut a, mut twin) = (Synth::new(), Synth::new());
+        for _ in 0..5 {
+            let s = rng.slot(ONE / 4);
+            run(&mut a, &s);
+            run(&mut twin, &s);
+        }
+        let mut pcm = vec![JUNK; len];
+        a.slot(&rng.slot(ONE / 4), &mut pcm, stride);
+        assert!(pcm.iter().all(|&p| p == JUNK), "len {len}, stride {stride}: written");
+        for _ in 0..17 {
+            let s = rng.slot(ONE / 4);
+            assert_eq!(run(&mut a, &s), run(&mut twin, &s), "len {len}, stride {stride}");
+        }
+    }
 }
 
 fn saturated(p: i16) -> bool {
