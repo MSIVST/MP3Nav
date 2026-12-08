@@ -150,7 +150,8 @@ Each item names the clause that governs it. Values the tests rely on are given h
 - **Reorder:** short-block lines are reordered as the clause describes; the long part of a mixed block
   is not reordered.
 - **Alias reduction:**
-  - Between adjacent subbands of long blocks; for mixed blocks, only between subbands 0 and 1.
+  - Between adjacent subbands of long blocks; for mixed blocks, only between the subbands of the long
+    part: 0 and 1 (0–1, 1–2 and 2–3 at MPEG-2.5 8 kHz, where the long part is 4 subbands; ledger R18).
   - Coefficients cs_i = 1/√(1 + c_i²), ca_i = c_i/√(1 + c_i²), with
     c = −0.6, −0.535, −0.33, −0.185, −0.095, −0.041, −0.0142, −0.0037.
 - **IMDCT:**
