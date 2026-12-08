@@ -57,7 +57,26 @@ trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> 
     fn rot(a: Self, b: Self, r: usize) -> (Self, Self);
     /// self times value `i` of window `w`, in Q26, not clamped.
     fn win(self, w: usize, i: usize) -> i64;
+    /// sat(ov + v) and sat(ov - v) of an overlap value and a `win` product.
+    fn add_sat(ov: i32, v: i64) -> i32;
+    fn sub_sat(ov: i32, v: i64) -> i32;
+    /// sat(v) of a `win` product.
+    fn narrow(v: i64) -> i32;
 }
+
+/// Every Q31 window value is at most 1.0, so an i32 times one, rounded, lies between the i32
+/// and 0: the i32 lane's `win` products are exact i32s.
+const _: () = {
+    let mut w = 0;
+    while w < WIN31.len() {
+        let mut i = 0;
+        while i < 36 {
+            assert!(WIN31[w][i] <= 1 << 31);
+            i += 1;
+        }
+        w += 1;
+    }
+};
 
 impl Lane for i32 {
     const ZERO: i32 = 0;
@@ -77,6 +96,17 @@ impl Lane for i32 {
     }
     fn win(self, w: usize, i: usize) -> i64 {
         (self as i64 * WIN31[w.min(SHORT)][i.min(35)] as i64 + (1 << 30)) >> 31
+    }
+    // `v` is a `win` product, an exact i32 here (see the window bound above): these saturate
+    // only the 32-bit sum (one qadd/qsub on ARMv6), and narrowing is exact.
+    fn add_sat(ov: i32, v: i64) -> i32 {
+        ov.saturating_add(v as i32)
+    }
+    fn sub_sat(ov: i32, v: i64) -> i32 {
+        ov.saturating_sub(v as i32)
+    }
+    fn narrow(v: i64) -> i32 {
+        v as i32
     }
 }
 
@@ -99,6 +129,15 @@ impl Lane for i64 {
     fn win(self, w: usize, i: usize) -> i64 {
         const S: u32 = 62 + WIDE_FRAC;
         ((self as i128 * WIN62[w.min(SHORT)][i.min(35)] as i128 + (1 << (S - 1))) >> S) as i64
+    }
+    fn add_sat(ov: i32, v: i64) -> i32 {
+        sat(ov as i64 + v)
+    }
+    fn sub_sat(ov: i32, v: i64) -> i32 {
+        sat(ov as i64 - v)
+    }
+    fn narrow(v: i64) -> i32 {
+        sat(v)
     }
 }
 
@@ -179,10 +218,9 @@ fn sat(v: i64) -> i32 {
     v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
-/// out[t][sb] = v, saturated, with the frequency inversion of odd t in odd sb. sb < 32 and
-/// t < 18 always; `get_mut` keeps the stage free of panics.
-fn put(out: &mut [[i32; 32]; 18], sb: usize, t: usize, v: i64) {
-    let v = sat(v);
+/// out[t][sb] = v, with the frequency inversion of odd t in odd sb. sb < 32 and t < 18 always;
+/// `get_mut` keeps the stage free of panics.
+fn put(out: &mut [[i32; 32]; 18], sb: usize, t: usize, v: i32) {
     if let Some(o) = out.get_mut(t).and_then(|row| row.get_mut(sb)) {
         *o = if sb & t & 1 == 1 { v.saturating_neg() } else { v };
     }
@@ -204,10 +242,10 @@ fn long_subband<L: Lane>(
     let y = dct4_18::<L>(x);
     for r in 0..9 {
         let (p, q) = (y[9 + r], -y[8 - r]);
-        put(out, sb, r, ov[r] as i64 + p.win(w, r));
-        put(out, sb, 17 - r, ov[17 - r] as i64 - p.win(w, 17 - r));
-        ov[r] = sat(q.win(w, 18 + r));
-        ov[17 - r] = sat(q.win(w, 35 - r));
+        put(out, sb, r, L::add_sat(ov[r], p.win(w, r)));
+        put(out, sb, 17 - r, L::sub_sat(ov[17 - r], p.win(w, 17 - r)));
+        ov[r] = L::narrow(q.win(w, 18 + r));
+        ov[17 - r] = L::narrow(q.win(w, 35 - r));
     }
 }
 
@@ -224,9 +262,9 @@ fn short_subband<L: Lane>(
     let w1 = imdct12::<L>(&x[1]);
     let w2 = imdct12::<L>(&x[2]);
     for t in 0..6 {
-        put(out, sb, t, ov[t] as i64);
-        put(out, sb, t + 6, ov[t + 6] as i64 + w0[t]);
-        put(out, sb, t + 12, ov[t + 12] as i64 + w0[t + 6] + w1[t]);
+        put(out, sb, t, ov[t]);
+        put(out, sb, t + 6, sat(ov[t + 6] as i64 + w0[t]));
+        put(out, sb, t + 12, sat(ov[t + 12] as i64 + w0[t + 6] + w1[t]));
         ov[t] = sat(w1[t + 6] + w2[t]);
         ov[t + 6] = sat(w2[t + 6]);
         ov[t + 12] = 0;
@@ -236,7 +274,7 @@ fn short_subband<L: Lane>(
 /// A subband with no input: the overlap alone.
 fn silent_subband(ov: &mut [i32; 18], out: &mut [[i32; 32]; 18], sb: usize) {
     for (t, v) in ov.iter_mut().enumerate() {
-        put(out, sb, t, *v as i64);
+        put(out, sb, t, *v);
         *v = 0;
     }
 }
