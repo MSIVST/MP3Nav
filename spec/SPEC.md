@@ -1,6 +1,7 @@
 # MP3Nav-RS specification
 
-Version 0.1, 2026-12-02. Status: approved targets, first plan pending.
+Version 0.2, 2026-12-07. Status: approved targets; plan 1 in progress.
+0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -141,6 +142,11 @@ Each item names the clause that governs it. Values the tests rely on are given h
     - Then L = x·kL, R = x·kR.
     - The maximum value of a partition's slen is the illegal position.
   - Intensity starts above the last non-zero line of the right channel, per the clause.
+  - **Top band** (long sfb 21; short sfb 12 of each window), which has no transmitted scalefactor:
+    it takes the intensity position and the illegal value of the band below (long sfb 20; short
+    sfb 11 of the same window). A band below the intensity bound counts as having the illegal
+    position. So if the band below is not intensity-coded, the top band is not either: it gets MS
+    if MS is on, else nothing, even when the top band itself lies above the bound. (Ledger R10, R10a.)
 - **Reorder:** short-block lines are reordered as the clause describes; the long part of a mixed block
   is not reordered.
 - **Alias reduction:**
@@ -217,6 +223,9 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
   - Region boundaries past 576 are clamped.
   - Scalefactor or Huffman reads past `part2_3_length` stop there, and unread lines are 0.
   - Count1 values past line 576 are dropped.
+- **Zero bytes between frames** (any number, as broken muxers and stream rips leave them): skipped
+  like other junk, and the bit reservoir carries across them. The frames after a gap decode exactly
+  as if the gap were absent.
 - **Corpus:** every file in MP3Nav's `tests/fixtures/{malformed,fuzz,cve}` decodes to the end
   under these rules.
 - **Mutation:** deterministic bit-flip mutation of the valid fixtures (fixed seed) never violates
@@ -241,7 +250,7 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
 |---|---|---|
 | 1 | Workspace, Layer III frame decoder (MPEG-1/2/2.5), frame C API, host and ARM test tooling | T1, T2, T6 and §7 pass for Layer III; T3–T5 and T7 meet their interim gates |
 | 2 | Layers I and II | T1, T2 and §7 pass on the Layer I/II fixtures |
-| 3 | Stream API (MP3Nav-compatible) | MP3Nav's container and gapless fixtures give the same sample counts |
+| 3 | Stream API (MP3Nav-compatible) | MP3Nav's container and gapless fixtures give the same sample counts; so do the stream cases of MP3Nav's `tests/check_mp3nav_stream.py`: zero bytes between frames, a LAME Info tag in a CRC-protected frame (at the no-CRC offset), and two LAME files joined end to end (both play in full; the duration is not exact) |
 | 4 | Hardening: fuzz campaign, bounded-work proof, malformed corpus | §7 on 24 h of fuzzing |
 | 5 | Speed and size | T3–T5, T7 and T8 final gates |
 | 6 | Firmware: a v46 build with MP3Nav-RS in place of MP3Nav; tested on the unit | hardware listening test |

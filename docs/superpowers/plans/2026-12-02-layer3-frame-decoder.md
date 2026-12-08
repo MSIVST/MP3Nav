@@ -364,6 +364,13 @@ Test: `tests/huffman.rs`.
     zeroed.
   - `intensity_starts_after_last_nonzero_right_line`.
   - `short_block_intensity_per_window`.
+  - `top_band_takes_band_below_position` (SPEC §4.2 top band): long sfb 21 with the bound below sfb
+    20 and sfb 20's is_pos = 2 → sfb 21 uses is_pos 2; sfb 20's is_pos = 7 → sfb 21 is not
+    intensity-coded (MS when MS is on, else plain). The same for short sfb 12 from sfb 11 of the same
+    window, and for LSF (sfb 20's illegal value).
+  - `top_band_not_intensity_when_band_below_is_below_bound`: a non-zero right line in sfb 20 and
+    none in sfb 21 → sfb 21 is not intensity-coded (MS when MS is on, else plain). The same per window
+    for short sfb 11/12.
   Tolerance 16 Q26 units.
 - [ ] **Step 2: Run** `cargo test -p mp3nav-core --test stereo`. Expected: FAIL.
 - [ ] **Step 3: Implement** (11172-3 2.4.3.4.9; 13818-3 LSF intensity).
@@ -477,6 +484,9 @@ Test: `tests/synth.rs`.
   - `mutation_terminates`: for each Layer III valid fixture, 200 mutants (xorshift64 seed
     `0x2545F4914F6CDD1D`, flipping 1–8 random bits each) decode to the end with no panic, and every
     `Ok` frame's PCM is a full frame.
+  - `zero_gaps_between_frames` (SPEC §7): for each Layer III valid fixture, insert `(i + 1) % 3` zero
+    bytes after frame i (frame i at the offsets a header walk of the clean file gives) → the PCM of the
+    whole stream equals the clean stream's, sample for sample.
 - [ ] **Step 3: Run** `cargo test -p mp3nav-core`. Expected: FAIL.
 - [ ] **Step 4: Implement `Decoder` and `decode_raw`.** In `tools/precision.py`, build `decode_raw` in
   release and decode every Layer III valid fixture, every `container/` fixture and, if
