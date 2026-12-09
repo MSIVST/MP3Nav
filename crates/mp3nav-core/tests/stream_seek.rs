@@ -131,46 +131,54 @@ fn cbr_seeks_are_sample_exact() {
     }
 }
 
-/// The first 2,048 samples after `seek(t)` must equal `full[t + e..]` for e of -spf, 0 or +spf;
-/// returns that e, or `None` when none matches.
-fn landing(data: &[u8], f: &Out, t: u64, name: &str) -> Option<i64> {
+/// The first 2,048 samples after `seek(t)` must equal `full[t + m * spf..]` for some `m` within
+/// `-max..=max`; returns that `m` (the one nearest 0), or `None`. `tell()` must be `t` right after
+/// the seek.
+fn landing(data: &[u8], f: &Out, t: u64, max: i64, name: &str) -> Option<i64> {
     let spf = first_frame(data).0 as i64;
     let ch = f.channels as usize;
     let mut o = Open::new(data, 8192, false);
     assert_eq!(o.seek(t), Ok(()), "{name} seek {t}");
+    assert_eq!(o.s.tell(), t, "{name} tell after seek {t}");
     let got = o.read_to_end(Some(2048));
     assert_eq!(got.len(), 2048 * ch, "{name}: short read after seek {t}");
-    for e in [0, -spf, spf] {
-        let at = (t as i64 + e) as usize * ch;
-        if f.pcm.get(at..at + got.len()) == Some(&got[..]) {
-            return Some(e);
+    let mut order: Vec<i64> = (-max..=max).collect();
+    order.sort_by_key(|m| m.abs());
+    for m in order {
+        let Ok(at) = usize::try_from(t as i64 + m * spf) else { continue };
+        if f.pcm.get(at * ch..at * ch + got.len()) == Some(&got[..]) {
+            return Some(m);
         }
     }
     None
 }
 
-#[test]
-fn vbr_seeks_land_within_one_frame() {
+fn landings(stems: &[&str], max: i64) {
     let mut missed = Vec::new();
-    for stem in [
-        "lame_vbr2_joint",
-        "lame_v5_mono_22k",
-        "id3v24_art_footer_vbr2_v1",
-        "m1_vbr2_joint_noise",
-        "m1_vbr5_mono_clicks",
-    ] {
+    for stem in stems {
         let data = by_name(stem);
         let f = full(&data);
         let d = f.duration.expect(stem);
+        let spf = first_frame(&data).0 as i64;
         for t in [d / 2, d / 4 * 3] {
-            let e = landing(&data, &f, t, stem);
-            eprintln!("vbr landing: {stem} target {t} -> offset {e:?} samples");
-            if e.is_none() {
+            let m = landing(&data, &f, t, max, stem);
+            eprintln!("landing: {stem} target {t} -> e = {:?} samples", m.map(|m| m * spf));
+            if m.is_none() {
                 missed.push(format!("{stem} target {t}"));
             }
         }
     }
-    assert!(missed.is_empty(), "landed more than one frame away: {missed:?}");
+    assert!(missed.is_empty(), "landed more than {max} frames away: {missed:?}");
+}
+
+#[test]
+fn toc_seeks_land_within_one_frame() {
+    landings(&["lame_vbr2_joint", "lame_v5_mono_22k", "id3v24_art_footer_vbr2_v1"], 1);
+}
+
+#[test]
+fn mean_bitrate_seeks_are_estimates() {
+    landings(&["m1_vbr2_joint_noise", "m1_vbr5_mono_clicks"], 4);
 }
 
 #[test]
@@ -244,9 +252,9 @@ fn joined_file_seeks() {
     o.read_to_end(Some(70_000));
     assert_eq!(o.seek(0), Ok(()));
     assert!(o.read_to_end(None) == f.pcm, "seek(0) did not replay the joined stream");
-    let e = landing(&data, &f, 100_000, "joined");
-    eprintln!("joined landing: target 100000 -> offset {e:?} samples");
-    assert!(e.is_some(), "seek 100000 landed more than one frame away");
+    let m = landing(&data, &f, 100_000, 1, "joined");
+    eprintln!("joined landing: target 100000 -> e = {:?} samples", m.map(|m| m * 1152));
+    assert!(m.is_some(), "seek 100000 landed more than one frame away");
 }
 
 /// A deterministic xorshift64 generator.

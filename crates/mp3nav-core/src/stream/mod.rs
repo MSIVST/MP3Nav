@@ -640,6 +640,11 @@ impl Stream {
         self.has_tag != 0 && x.vbr && x.has_toc && x.frames > 0 && x.bytes > 0
     }
 
+    /// B less the tag frame: the audio bytes the table's fractions are read against (R12).
+    fn audio_bytes(&self) -> u64 {
+        u64::from(self.xing.bytes).saturating_sub(self.audio_start.saturating_sub(self.tag_off))
+    }
+
     /// The table entry `i`, with entry 100 (and beyond) taken as 256.
     fn toc_at(&self, i: usize) -> u64 {
         self.xing.toc.get(i).map_or(256, |&v| u64::from(v))
@@ -670,7 +675,7 @@ impl Stream {
                 let frac = (p100 % full).saturating_mul(65_536) / full;
                 let (t0, t1) = (self.toc_at(i) as i64, self.toc_at(i + 1) as i64);
                 let fp = (t0 * 65_536 + (t1 - t0) * frac as i64).max(0) as u64;
-                self.tag_off.saturating_add(fp.saturating_mul(b) >> 24)
+                self.audio_start.saturating_add(fp.saturating_mul(self.audio_bytes()) >> 24)
             }
         } else {
             self.audio_start.saturating_add(self.rate_bytes(x))
@@ -694,8 +699,8 @@ impl Stream {
             if off >= end {
                 full.saturating_add(self.rate_samples(off - end))
             } else {
-                // The table position, in 1/256 of B, as 24-bit fixed point; then percent.
-                let v = (off.saturating_sub(self.tag_off) << 24) / b;
+                // The table position, in 1/256 of the audio bytes, as 24-bit fixed point; then percent.
+                let v = (off.saturating_sub(self.audio_start) << 24) / self.audio_bytes().max(1);
                 let mut p_fp = v * 100 / 256;
                 for i in 0..100 {
                     let (a, c) = (self.toc_at(i) * 65_536, self.toc_at(i + 1) * 65_536);
