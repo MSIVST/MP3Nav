@@ -8,7 +8,11 @@ Builds the `decode_raw` and `gen_l12` examples in release and compares two sets 
   target/l12/gen) and libtwolame encodes of a deterministic source (target/l12/twolame).
 Prints one line per file and a worst-case line per set, then PRECISION GATE PASS or FAIL.
 Gates, on every file of both sets: RMS <= 0.31 LSB and max <= 2 LSB (T1, T2), no failing CRC,
-and a checked CRC on every protected (`_crc`) file. A file FFmpeg cannot decode fails.
+and a checked CRC on every protected (`_crc`) file. A file FFmpeg cannot decode fails. On the
+Layer I/II set also: no dropped frame (`bad` 0) and the decoded length less than one frame (384
+samples per channel for Layer I, 1152 for Layer II) of FFmpeg's, so a frame lost at either end,
+which the aligned and trimmed comparison cannot see, fails. The Layer I/II set must be complete:
+gen/ holds `.mp1` and `.mp2` streams and twolame/ one `.mp2` per entry of TWOLAME.
 
 reference() and compare() are copied verbatim from the spec author's
 C:\.Claude_Garmin\scripts\mp3_bench\run_bench.py (relicensed here; PROVENANCE.md).
@@ -107,19 +111,33 @@ def source_wav(path):
 
 
 def l12_files():
-    """The Layer I/II set: the Layer II valid fixtures, gen_l12's streams, libtwolame encodes."""
+    """Regenerates target/l12/gen (gen_l12's streams) and target/l12/twolame (libtwolame encodes)."""
     for d in ('gen', 'twolame'):
         shutil.rmtree(L12 / d, ignore_errors=True)
         (L12 / d).mkdir(parents=True)
-    subprocess.run([str(example('gen_l12')), str(L12 / 'gen')], check=True, capture_output=True)
+    subprocess.run([str(example('gen_l12')), str(L12 / 'gen')], check=True, stdout=subprocess.DEVNULL)
     src = L12 / 'twolame' / 'source.wav'
     source_wav(src)
     for rate, ch, kbps, opts, suffix in TWOLAME:
         out = L12 / 'twolame' / f'tl_{rate}_{ch}ch_{kbps}k{suffix}.mp2'
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(src), '-ar', str(rate), '-ac', str(ch),
                         '-c:a', 'libtwolame', '-b:a', f'{kbps}k', *opts, str(out)], check=True)
-    return (sorted((FIXTURES / 'valid').glob('l2_*.mp3')) + sorted((L12 / 'gen').glob('*.mp[12]'))
-            + sorted((L12 / 'twolame').glob('*.mp2')))
+
+
+def l12_set(root=None):
+    """The Layer I/II set found under `root` (default target/l12), without generating anything:
+    (files, problems). `problems` is empty when the set is complete: gen/ holds `.mp1` and `.mp2`
+    streams and twolame/ at least len(TWOLAME) `.mp2` files."""
+    root = root or L12
+    gen = sorted((root / 'gen').glob('*.mp[12]'))
+    tl = sorted((root / 'twolame').glob('*.mp2'))
+    problems = []
+    for ext in ('.mp1', '.mp2'):
+        if not any(p.suffix == ext for p in gen):
+            problems.append(f'no {ext} stream in {root / "gen"}')
+    if len(tl) < len(TWOLAME):
+        problems.append(f'{len(tl)} of {len(TWOLAME)} libtwolame encodes in {root / "twolame"}')
+    return sorted((FIXTURES / 'valid').glob('l2_*.mp3')) + gen + tl, problems
 
 
 def example(name):
@@ -157,11 +175,16 @@ def check_set(title, paths, exe, raw, l12):
             print(f'{name:48} FAIL {r["error"]} {stats}')
             continue
         passed = r['rms_lsb'] <= RMS_GATE and r['max_lsb'] <= MAX_GATE and crc_ok
+        lens = ''
+        if l12:
+            frame = 384 if path.suffix == '.mp1' else 1152
+            passed &= stats['bad'] == 0 and abs(r["dec_len"] - r["ref_len"]) < frame
+            lens = f'  len {r["dec_len"]}/{r["ref_len"]}'
         ok &= passed
         worst_rms = max(worst_rms, (r['rms_lsb'], name))
         worst_max = max(worst_max, (r['max_lsb'], name))
         print(f'{name:48} rms {r["rms_lsb"]:.4f}  max {r["max_lsb"]:.0f}  lag {r["lag"]:5d}  '
-              f'frames {stats["frames"]}  bad {stats["bad"]}{crc}  {"ok" if passed else "FAIL"}')
+              f'frames {stats["frames"]}  bad {stats["bad"]}{crc}{lens}  {"ok" if passed else "FAIL"}')
     print(f'worst {title}: rms {worst_rms[0]:.4f} ({worst_rms[1]})  max {worst_max[0]:.0f} '
           f'({worst_max[1]})  {len(paths)} files')
     return ok
@@ -172,7 +195,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         raw = pathlib.Path(tmp) / 'out.raw'
         ok = check_set('Layer III', files(), exe, raw, l12=False)
-        ok &= check_set('Layers I/II', l12_files(), exe, raw, l12=True)
+        l12_files()
+        paths, problems = l12_set()
+        for pr in problems:
+            print(f'FAIL Layer I/II set incomplete: {pr}')
+        ok &= check_set('Layers I/II', paths, exe, raw, l12=True) and not problems
     print('PRECISION GATE PASS' if ok else 'PRECISION GATE FAIL')
     return 0 if ok else 1
 

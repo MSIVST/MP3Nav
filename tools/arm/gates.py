@@ -7,10 +7,11 @@ these run_bench.py outputs, for V = O3 and s (variant mp3nav_rs_V):
                     the two music files
   r_V_check.json    --check on valid/m1_cbr128_stereo_tone.mp3 and valid/m2_cbr64_22k_mono_sweep.mp3
   r_damaged.json (O3), r_s_damaged.json: malformed/*.mp3, fuzz/*.mp3 and cve/*.mp3
-  r_V_l12.json      the Layer I/II set of tools/precision.py (run it first, it writes target/l12):
+  r_V_l12.json      the Layer I/II set of tools/precision.py (run it first, it writes target/l12;
+                    the set must be complete, see precision.l12_set, or the gates FAIL):
                     $F/valid/l2_*.mp3, target/l12/gen/*.mp[12] and target/l12/twolame/*.mp2
   r_V_l12_check.json  --check on the same files (the first 4096 B of each; for 0 unaligned accesses)
-For V = O3 (bash; F = MP3NAV_FIXTURES, M = MP3NAV_MUSIC; for s, the last file is r_s_damaged.json):
+For V = O3 (bash; F = MP3NAV_FIXTURES, M = MP3NAV_MUSIC; for s, the damaged run writes r_s_damaged.json):
   R="python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V"
   $R target/arm/r_$V.json $F/valid/m1_*.mp3 $F/valid/m2_*.mp3 $F/valid/m25_*.mp3 $F/container/*.mp3 \
      $M/music_128k_stereo.mp3 $M/music_320k_stereo.mp3
@@ -177,9 +178,13 @@ def l12_gates(g, v, files, check, names):
            names and not cbad and not mismatch, ' '.join(mismatch))
 
 
+def l12_corpus(g, l12, problems):
+    g.gate('L12 corpus complete', len(l12), 'complete', l12 and not problems, '; '.join(problems))
+
+
 def bounded_work(g, v, files, names, empty):
     # A damaged file's run counts when it completed; a mismatch against the FFmpeg reference
-    # ('error' next to the run's fields, e.g. a Layer II file plan 1 drops) is only noted. `empty`:
+    # ('error' next to the run's fields, e.g. a file whose PCM FFmpeg's does not match) is only noted. `empty`:
     # the corpus directories without a file, each of which fails the gate.
     bad = [n for n in names if n not in files or 'skipped' in files[n] or files[n].get('rc') != 0
            or 'max_call_instr' not in files[n]]
@@ -208,8 +213,7 @@ def main():
     valid = precision.files()
     corpus = {d: sorted((precision.FIXTURES / d).glob('*.mp3')) for d in ('malformed', 'fuzz', 'cve')}
     damaged = sorted(p for ps in corpus.values() for p in ps)
-    l12 = sorted((precision.FIXTURES / 'valid').glob('l2_*.mp3')) + sorted(
-        p for pat in ('gen/*.mp[12]', 'twolame/*.mp2') for p in (precision.L12).glob(pat))
+    l12, l12_problems = precision.l12_set()
     l12_names = [p.name for p in l12]
     dup = sorted({n for n in l12_names if l12_names.count(n) > 1})
     empty = [d for d, ps in corpus.items() if not ps]
@@ -218,6 +222,7 @@ def main():
     print(f'toolchain: {tc["rustc"][0]} (commit-date {tc["nightly"]}, pinned {tc["pinned_nightly"]}); {tc["gcc"]}'
           if tc else 'toolchain: not recorded in manifest.json')
     print(f'{"gate":30s} {"value":>16} {"limit":>12}')
+    l12_corpus(g, l12, l12_problems)
     for v, (main_json, check_json, damaged_json, l12_json, l12_check_json) in RUNS.items():
         files = load(g, out / main_json)
         speed_and_precision(g, v, files, [p.name for p in valid])
