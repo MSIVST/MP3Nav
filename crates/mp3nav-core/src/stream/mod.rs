@@ -1,6 +1,572 @@
-//! Building blocks of the stream API (SPEC 6.1): sources, the input window, tag parsers.
+//! The stream API (SPEC 6.1): open and read over a byte source, with tags, gapless trim and
+//! duration. The caller passes the same window bytes and source to every call.
 
 pub mod source;
 pub mod tags;
 pub mod window;
 pub mod xing;
+
+use crate::decoder::Decoder;
+use crate::header::{compatible, find_frame, parse_header, Header};
+use source::Source;
+use window::Window;
+use xing::Xing;
+
+/// Why a stream call failed (C values: -1, -2, -3, -4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamError {
+    Format,
+    Unsupported,
+    Decode,
+    Arg,
+}
+
+/// Samples per channel of one frame, at most (Layer II and MPEG-1 Layer III).
+const PCM_SAMPLES: usize = 1152;
+/// Bytes the window should hold when a frame is searched for: the longest frame (1,728) plus
+/// the header after it.
+const LOOKAHEAD: usize = 2048;
+/// How far into the input the first frame may start, counted from the end of the ID3v2 tags.
+const FIRST_FRAME_SCAN: u64 = 65_536;
+/// Frames the bitrate scan walks.
+const SCAN_FRAMES: u32 = 64;
+/// Decoder delay of the filter bank, added to the encoder delay (SPEC 6.1, gapless trim).
+const DECODER_DELAY: u64 = 529;
+
+const CLOSED: u8 = 0;
+const OPEN: u8 = 1;
+/// A source failure was seen; every later call returns `Decode`.
+const FAILED: u8 = 2;
+
+const DURATION_NONE: u8 = 0;
+const DURATION_ESTIMATED: u8 = 1;
+const DURATION_EXACT: u8 = 2;
+
+/// An open stream. All zero is a closed stream. Fixed-width integers only, so the host and ARM
+/// layouts agree.
+#[repr(C)]
+pub struct Stream {
+    dec: Decoder,
+    /// The frame being returned: `pcm_at..pcm_n` samples per channel are still to come.
+    pcm: [i16; 2 * PCM_SAMPLES],
+    window: Window,
+    xing: Xing,
+    /// Offset of the tag frame (when `has_tag`).
+    tag_off: u64,
+    /// Offset of the first audio frame, as far as it is known before reading.
+    audio_start: u64,
+    /// End of the audio range; 0 when the source is forward-only.
+    audio_end: u64,
+    /// Decoded samples before `lo` are not output; from `hi` on neither (`u64::MAX` = no bound).
+    lo: u64,
+    hi: u64,
+    /// Decoded samples so far, and the decoded index of the next sample `read` returns.
+    decoded: u64,
+    next: u64,
+    duration: u64,
+    rate: u32,
+    spf: u32,
+    mean_bitrate: u32,
+    skipped: u32,
+    pcm_at: u32,
+    pcm_n: u32,
+    /// The first frame's header bytes: what later frames must be compatible with.
+    first: [u8; 4],
+    state: u8,
+    channels: u8,
+    has_tag: u8,
+    cbr: u8,
+    joined: u8,
+    duration_kind: u8,
+    done: u8,
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Stream {
+            dec: Decoder::new(),
+            pcm: [0; 2 * PCM_SAMPLES],
+            window: Window::default(),
+            xing: Xing::default(),
+            tag_off: 0,
+            audio_start: 0,
+            audio_end: 0,
+            lo: 0,
+            hi: 0,
+            decoded: 0,
+            next: 0,
+            duration: 0,
+            rate: 0,
+            spf: 0,
+            mean_bitrate: 0,
+            skipped: 0,
+            pcm_at: 0,
+            pcm_n: 0,
+            first: [0; 4],
+            state: CLOSED,
+            channels: 0,
+            has_tag: 0,
+            cbr: 0,
+            joined: 0,
+            duration_kind: DURATION_NONE,
+            done: 0,
+        }
+    }
+}
+
+/// What `locate` found.
+enum Located {
+    /// A frame of this length starts the window and fits in it.
+    Frame(usize),
+    /// A frame starts the window but the input or the audio range ends inside it.
+    Cut,
+    /// No more frames.
+    End,
+}
+
+/// How much of the input after a candidate frame can still be seen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Last {
+    /// More input may follow what is held.
+    More,
+    /// The window is full.
+    Full,
+    /// The input or the audio range ends.
+    End,
+}
+
+/// SPEC 6.1 (Open step 3): the frame at `data[0]` is confirmed when the next non-zero byte after
+/// it starts a compatible header, or when only zero bytes follow it up to the end of what can be
+/// seen. `None` = undecided, more input is needed.
+fn confirmed(data: &[u8], h: &Header, last: Last) -> Option<bool> {
+    let Some(rest) = data.get(h.frame_len..) else {
+        return if last == Last::More { None } else { Some(false) };
+    };
+    let zeros = rest.iter().take_while(|&&b| b == 0).count();
+    let next = rest.get(zeros..).unwrap_or(&[]);
+    if next.is_empty() {
+        return if last == Last::More { None } else { Some(true) };
+    }
+    match next.get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok()) {
+        Some(w) => Some(parse_header(w).is_ok_and(|n| compatible(h, &n))),
+        None => match last {
+            Last::More => None,
+            // A header cut by the end of a full window cannot be looked at.
+            Last::Full => Some(true),
+            Last::End => Some(false),
+        },
+    }
+}
+
+impl Stream {
+    /// Smallest window `open` and `read` accept, in bytes.
+    pub const MIN_WINDOW: usize = 4096;
+
+    /// Opens the stream: tags, first frame, Xing/Info tag, joined-file check, bitrate scan and
+    /// duration (SPEC 6.1, Open). `win` is the input window, which every later call gets again.
+    pub fn open(&mut self, win: &mut [u8], src: &mut dyn Source) -> Result<(), StreamError> {
+        if win.len() < Self::MIN_WINDOW {
+            return Err(StreamError::Arg);
+        }
+        self.clear();
+        let r = self.open_stream(win, src);
+        self.state = if r.is_ok() { OPEN } else { CLOSED };
+        r
+    }
+
+    fn clear(&mut self) {
+        self.dec.reset();
+        self.window = Window::default();
+        self.xing = Xing::default();
+        (self.tag_off, self.audio_start, self.audio_end) = (0, 0, 0);
+        (self.lo, self.hi, self.decoded, self.next, self.duration) = (0, 0, 0, 0, 0);
+        (self.rate, self.spf, self.mean_bitrate, self.skipped) = (0, 0, 0, 0);
+        (self.pcm_at, self.pcm_n, self.first) = (0, 0, [0; 4]);
+        (self.state, self.channels, self.has_tag, self.cbr) = (CLOSED, 0, 0, 0);
+        (self.joined, self.duration_kind, self.done) = (0, DURATION_NONE, 0);
+    }
+
+    /// Moves the source and the window to `pos`.
+    fn goto(&mut self, pos: u64, src: &mut dyn Source) -> bool {
+        let ok = src.seek(pos);
+        if ok {
+            self.window.reset_at(pos);
+        }
+        ok
+    }
+
+    /// Reads the last `min(len, 160)` bytes of the source into the front of `win` and returns
+    /// the length of the ID3v1 and APEv2 tags there; the source is then back at 0.
+    fn trailing_tags(&mut self, win: &mut [u8], src: &mut dyn Source, len: u64) -> Option<u64> {
+        let n = len.min(160);
+        if !src.seek(len - n) {
+            return None;
+        }
+        let mut got = 0;
+        while got < n as usize {
+            let m = win.get_mut(got..n as usize).map_or(0, |b| src.read(b));
+            if m == 0 {
+                break;
+            }
+            got += m;
+        }
+        let total = tags::trailing_tags_len(win.get(..got)?, len);
+        self.goto(0, src).then_some(total)
+    }
+
+    fn open_stream(&mut self, win: &mut [u8], src: &mut dyn Source) -> Result<(), StreamError> {
+        let file_len = src.len().filter(|_| src.seek(0));
+        self.window.reset_at(0);
+        let mut audio_end = None;
+        if let Some(len) = file_len {
+            if len == 0 {
+                return Err(StreamError::Format);
+            }
+            let tags = self.trailing_tags(win, src, len).ok_or(StreamError::Decode)?;
+            audio_end = Some(len - tags).filter(|&e| e != len);
+        }
+
+        // 1. ID3v2 tags, any number in a row.
+        loop {
+            if self.window.data(win).len() < 10 {
+                self.window.fill(win, src);
+            }
+            let Some(n) = tags::id3v2_len(self.window.data(win)) else { break };
+            if !self.window.skip(n, win, src) {
+                return Err(StreamError::Format);
+            }
+        }
+        let start = self.window.pos();
+
+        // 2, 3. The audio range, and the first frame in it. A trailing tag counts only when it
+        // lies after the first frame, so a frame found nowhere before it means the range runs
+        // to the end of the file.
+        let mut found = None;
+        if let Some(e) = audio_end.filter(|&e| e > start) {
+            self.window.set_limit(Some(e));
+            match self.locate(win, src, true) {
+                Located::Frame(len) => found = Some((len, Some(e))),
+                _ if !self.goto(start, src) => return Err(StreamError::Decode),
+                _ => {}
+            }
+        }
+        if found.is_none() {
+            self.window.set_limit(None);
+            if let Located::Frame(len) = self.locate(win, src, true) {
+                found = Some((len, None));
+            }
+        }
+        let Some((flen, end)) = found else { return Err(StreamError::Format) };
+        self.audio_end = file_len.map_or(0, |len| end.unwrap_or(len));
+        self.open_first_frame(win, src, flen, file_len.is_some())
+    }
+
+    /// Open steps 3-6 once the first frame, `flen` bytes at the window's start, is found.
+    fn open_first_frame(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        flen: usize,
+        seekable: bool,
+    ) -> Result<(), StreamError> {
+        let data = self.window.data(win);
+        let (Some(first), Some(frame)) = (
+            data.get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok()),
+            data.get(..flen),
+        ) else {
+            return Err(StreamError::Format);
+        };
+        let h = parse_header(first).map_err(|_| StreamError::Format)?;
+        self.first = first;
+        self.channels = h.channels() as u8;
+        self.rate = h.sample_rate;
+        self.spf = h.samples_per_frame() as u32;
+        let off = self.window.pos();
+        self.audio_start = off;
+        // 4. The Xing/Info tag frame is not played.
+        if let Some(x) = xing::parse(frame, &h) {
+            self.xing = x;
+            self.has_tag = 1;
+            self.tag_off = off;
+            self.audio_start = off.saturating_add(flen as u64);
+            self.window.consume(flen);
+        }
+        let x = &self.xing;
+        let spf = u64::from(self.spf);
+        let lame = x.lame;
+        let skip = if lame { u64::from(x.delay) + DECODER_DELAY } else { 0 };
+        let frames = if self.has_tag != 0 { u64::from(x.frames) } else { 0 };
+
+        // 5. Joined files: a header where the tag's byte count ends, inside the audio range.
+        if seekable && frames > 0 && x.bytes > 0 {
+            let at = self.tag_off.saturating_add(u64::from(x.bytes));
+            if at < self.audio_end {
+                if !self.goto(at, src) {
+                    return Err(StreamError::Decode);
+                }
+                let mut got = 0;
+                while got < 4 {
+                    let m = win.get_mut(got..4).map_or(0, |b| src.read(b));
+                    if m == 0 {
+                        break;
+                    }
+                    got += m;
+                }
+                let head = win.get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok());
+                self.joined = (got == 4 && head.is_some_and(|w| parse_header(w).is_ok())) as u8;
+            }
+        }
+
+        // 6. Bitrate scan: up to 64 frames from the first audio frame.
+        self.mean_bitrate = h.bitrate;
+        if seekable {
+            if !self.goto(self.audio_start, src) {
+                return Err(StreamError::Decode);
+            }
+            let (mut sum, mut n, mut same) = (0u64, 0u32, true);
+            let mut first_rate = 0;
+            while n < SCAN_FRAMES {
+                if self.window.data(win).len() < 4 {
+                    self.window.fill(win, src);
+                }
+                let head = self.window.data(win).get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok());
+                let Some(g) = head.and_then(|w| parse_header(w).ok()).filter(|g| compatible(&h, g))
+                else {
+                    break;
+                };
+                if n == 0 {
+                    first_rate = g.bitrate;
+                }
+                same &= g.bitrate == first_rate;
+                sum += u64::from(g.bitrate);
+                n += 1;
+                if !self.window.skip(g.frame_len as u64, win, src) {
+                    break;
+                }
+            }
+            if n > 0 {
+                self.mean_bitrate = (sum / u64::from(n)) as u32;
+            }
+            self.cbr = (n > 0 && same && !(self.has_tag != 0 && self.xing.vbr)) as u8;
+            if !self.goto(self.audio_start, src) {
+                return Err(StreamError::Decode);
+            }
+        }
+
+        // Gapless trim and duration.
+        let x = &self.xing;
+        self.lo = skip;
+        self.hi = u64::MAX;
+        if frames > 0 && self.joined == 0 {
+            let total = frames.saturating_mul(spf);
+            if lame {
+                self.hi = total.saturating_add(DECODER_DELAY).saturating_sub(u64::from(x.padding));
+            }
+            self.duration = match lame {
+                true => self.hi.min(total).saturating_sub(skip),
+                false => total,
+            };
+            self.duration_kind = DURATION_EXACT;
+        } else if seekable && self.mean_bitrate > 0 {
+            let bytes = self.audio_end.saturating_sub(self.audio_start);
+            let bits = bytes.saturating_mul(8).saturating_mul(u64::from(self.rate));
+            self.duration = (bits / u64::from(self.mean_bitrate)).saturating_sub(skip);
+            self.duration_kind = DURATION_ESTIMATED;
+        }
+        Ok(())
+    }
+
+    /// Finds the next frame in the window and leaves it at the window's start.
+    ///
+    /// Zero bytes before it are skipped silently; a non-zero byte skipped drops the bit
+    /// reservoir and makes the next frame need confirming (SPEC 6.1, Read). While `opening`,
+    /// every frame is confirmed, none is compared with the first frame, and the search ends
+    /// 65,536 bytes in. Otherwise frames not compatible with the first are consumed, counted
+    /// and the reservoir is dropped.
+    #[inline(never)]
+    fn locate(&mut self, win: &mut [u8], src: &mut dyn Source, opening: bool) -> Located {
+        let mut spent: u64 = 0;
+        let mut junk = false;
+        loop {
+            if self.window.data(win).len() < LOOKAHEAD {
+                self.window.fill(win, src);
+            }
+            let data = self.window.data(win);
+            let Some((at, h)) = find_frame(data) else {
+                // No header starts here, but one may start in the last 3 bytes. With 3 or
+                // fewer bytes held, even after the fill above, the input has ended.
+                let end = data.len() <= 3;
+                let n = if end { data.len() } else { data.len() - 3 };
+                if data.get(..n).is_some_and(|s| s.iter().any(|&b| b != 0)) {
+                    junk = true;
+                    self.dec.drop_reservoir();
+                }
+                self.window.consume(n);
+                spent = spent.saturating_add(n as u64);
+                if end || (opening && spent >= FIRST_FRAME_SCAN) {
+                    return Located::End;
+                }
+                continue;
+            };
+            if data.get(..at).is_some_and(|s| s.iter().any(|&b| b != 0)) {
+                junk = true;
+                self.dec.drop_reservoir();
+            }
+            self.window.consume(at);
+            spent = spent.saturating_add(at as u64);
+            if opening && spent.saturating_add(4) > FIRST_FRAME_SCAN {
+                return Located::End;
+            }
+            if opening || junk {
+                if !self.confirm(win, src, &h) {
+                    // The candidate's first byte is junk; the search goes on after it.
+                    self.window.consume(1);
+                    spent = spent.saturating_add(1);
+                    junk = true;
+                    self.dec.drop_reservoir();
+                    continue;
+                }
+            } else if self.window.data(win).len() < h.frame_len {
+                self.window.fill(win, src);
+                if self.window.data(win).len() < h.frame_len {
+                    return Located::Cut;
+                }
+            }
+            if !opening && !parse_header(self.first).is_ok_and(|f| compatible(&f, &h)) {
+                self.window.consume(h.frame_len);
+                self.dec.drop_reservoir();
+                self.skipped = self.skipped.saturating_add(1);
+                junk = false;
+                continue;
+            }
+            return Located::Frame(h.frame_len);
+        }
+    }
+
+    /// Whether the frame `h` at the window's start is confirmed (SPEC 6.1, Open step 3), reading
+    /// ahead as far as that needs.
+    #[inline(never)]
+    fn confirm(&mut self, win: &mut [u8], src: &mut dyn Source, h: &Header) -> bool {
+        loop {
+            let data = self.window.data(win);
+            let have = data.len();
+            if let Some(c) = confirmed(data, h, Last::More) {
+                return c;
+            }
+            if have >= win.len() {
+                return confirmed(data, h, Last::Full).unwrap_or(false);
+            }
+            self.window.fill(win, src);
+            let data = self.window.data(win);
+            if data.len() <= have {
+                return confirmed(data, h, Last::End).unwrap_or(false);
+            }
+        }
+    }
+
+    /// Samples per channel written to `pcm` (interleaved; capacity = `pcm.len()` / channels):
+    /// at most one frame's, 0 at the end.
+    pub fn read(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        pcm: &mut [i16],
+    ) -> Result<usize, StreamError> {
+        match self.state {
+            OPEN => {}
+            FAILED => return Err(StreamError::Decode),
+            _ => return Err(StreamError::Arg),
+        }
+        let ch = usize::from(self.channels).max(1);
+        let cap = pcm.len() / ch;
+        if cap == 0 || win.len() < Self::MIN_WINDOW {
+            return Err(StreamError::Arg);
+        }
+        loop {
+            if self.pcm_at < self.pcm_n {
+                let k = ((self.pcm_n - self.pcm_at) as usize).min(cap);
+                let from = (self.pcm_at as usize).saturating_mul(ch);
+                let count = k * ch;
+                let src_pcm = self.pcm.get(from..from.saturating_add(count));
+                let (Some(s), Some(d)) = (src_pcm, pcm.get_mut(..count)) else {
+                    return Err(StreamError::Decode);
+                };
+                for (d, s) in d.iter_mut().zip(s) {
+                    *d = *s;
+                }
+                self.pcm_at += k as u32;
+                self.next += k as u64;
+                return Ok(k);
+            }
+            if self.done != 0 {
+                return Ok(0);
+            }
+            self.step(win, src);
+        }
+    }
+
+    /// Decodes or drops the next frame; sets `done` at the end.
+    #[inline(never)]
+    fn step(&mut self, win: &mut [u8], src: &mut dyn Source) {
+        match self.locate(win, src, false) {
+            Located::End => self.done = 1,
+            Located::Cut => {
+                self.skipped = self.skipped.saturating_add(1);
+                self.done = 1;
+            }
+            Located::Frame(len) => {
+                let Some(frame) = self.window.data(win).get(..len) else {
+                    self.done = 1;
+                    return;
+                };
+                let d = self.dec.decode_frame(frame, &mut self.pcm);
+                self.window.consume(len.max(1));
+                match d.result {
+                    Ok((n, _)) => self.frame_decoded(n as u64),
+                    Err(_) => self.skipped = self.skipped.saturating_add(1),
+                }
+            }
+        }
+    }
+
+    /// Applies the gapless trim to the frame of `n` samples per channel just decoded into `pcm`.
+    fn frame_decoded(&mut self, n: u64) {
+        let base = self.decoded;
+        self.decoded = base.saturating_add(n);
+        let from = self.lo.saturating_sub(base).min(n);
+        let to = self.hi.saturating_sub(base).min(n).max(from);
+        self.pcm_at = from as u32;
+        self.pcm_n = to as u32;
+        self.next = base + from;
+        if self.decoded >= self.hi {
+            self.done = 1;
+        }
+    }
+
+    pub fn channels(&self) -> u8 {
+        if self.state == CLOSED { 0 } else { self.channels }
+    }
+
+    pub fn rate(&self) -> u32 {
+        if self.state == CLOSED { 0 } else { self.rate }
+    }
+
+    /// Length in output samples, if known.
+    pub fn duration(&self) -> Option<u64> {
+        (self.state != CLOSED && self.duration_kind != DURATION_NONE).then_some(self.duration)
+    }
+
+    pub fn duration_exact(&self) -> bool {
+        self.state != CLOSED && self.duration_kind == DURATION_EXACT
+    }
+
+    /// The output position of the next sample `read` returns.
+    pub fn tell(&self) -> u64 {
+        if self.state == CLOSED { 0 } else { self.next.saturating_sub(self.lo) }
+    }
+
+    /// Frames dropped as damaged, incompatible or cut off by the end (SPEC 6.1, Read).
+    pub fn skipped_frames(&self) -> u32 {
+        if self.state == CLOSED { 0 } else { self.skipped }
+    }
+}

@@ -136,6 +136,21 @@ impl BitWriter {
 
 use mp3nav_core::stream::source::Source;
 
+/// A boxed source (the orphan rule forbids `impl Source for Box<dyn Source>` here).
+pub struct Dyn<'a>(pub Box<dyn Source + 'a>);
+
+impl Source for Dyn<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.0.read(buf)
+    }
+    fn len(&self) -> Option<u64> {
+        self.0.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        self.0.seek(pos)
+    }
+}
+
 /// Wraps a source and delivers 1 byte per read.
 pub struct OneByte<S>(pub S);
 
@@ -207,4 +222,100 @@ impl<S: Source> Source for FailingSeek<S> {
     fn seek(&mut self, _pos: u64) -> bool {
         false
     }
+}
+
+use mp3nav_core::stream::source::MemorySource;
+use mp3nav_core::stream::{Stream, StreamError};
+
+/// How the read callback splits the data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    Whole,
+    One,
+    Ragged,
+}
+
+/// Everything a stream run produces.
+pub struct Out {
+    pub open: Result<(), StreamError>,
+    pub channels: u8,
+    pub rate: u32,
+    pub duration: Option<u64>,
+    pub exact: bool,
+    /// Interleaved PCM of every `read`.
+    pub pcm: Vec<i16>,
+    pub skipped: u32,
+    /// The result of the last `read` (`Ok(0)` at the end).
+    pub end: Result<usize, StreamError>,
+}
+
+impl Out {
+    /// Samples per channel.
+    pub fn count(&self) -> usize {
+        self.pcm.len() / (self.channels.max(1) as usize)
+    }
+}
+
+pub fn source<'a>(data: &'a [u8], reads: Reads, forward: bool) -> Dyn<'a> {
+    let base = MemorySource::new(data);
+    let s: Box<dyn Source + 'a> = match reads {
+        Reads::Whole => Box::new(base),
+        Reads::One => Box::new(OneByte(base)),
+        Reads::Ragged => Box::new(Ragged::new(base)),
+    };
+    Dyn(if forward { Box::new(ForwardOnly(Dyn(s))) } else { s })
+}
+
+/// Opens a stream over `data` and reads it to the end with `capacity` samples per channel per call.
+pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capacity: usize) -> Out {
+    let mut win = vec![0u8; window];
+    let mut src = source(data, reads, forward);
+    let mut s = Box::new(Stream::default());
+    let open = s.open(&mut win, &mut src);
+    let mut out = Out {
+        open,
+        channels: s.channels(),
+        rate: s.rate(),
+        duration: s.duration(),
+        exact: s.duration_exact(),
+        pcm: Vec::new(),
+        skipped: 0,
+        end: Ok(0),
+    };
+    if open.is_ok() {
+        let mut buf = vec![0i16; capacity * s.channels() as usize];
+        for _ in 0..(data.len() + 16) * 1152 {
+            out.end = s.read(&mut win, &mut src, &mut buf);
+            match out.end {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    assert!(n <= capacity && n <= 1152, "read returned {n} for capacity {capacity}");
+                    out.pcm.extend_from_slice(&buf[..n * s.channels() as usize]);
+                }
+            }
+        }
+        out.skipped = s.skipped_frames();
+    }
+    out
+}
+
+/// The fixture files of the stream checks: `valid/*.mp3` except `ff_*`, `container/*.mp3` and
+/// `stream/*.mp3`, each as (name like `valid/m1_x.mp3`, path), sorted.
+pub fn stream_fixtures() -> Vec<(String, PathBuf)> {
+    let mut v = Vec::new();
+    for dir in ["valid", "container", "stream"] {
+        let mut names: Vec<_> = std::fs::read_dir(fixtures().join(dir))
+            .unwrap_or_else(|e| panic!("fixtures/{dir} readable: {e}"))
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                let n = p.file_name().unwrap().to_string_lossy();
+                n.ends_with(".mp3") && !n.starts_with("ff_")
+            })
+            .collect();
+        names.sort();
+        for p in names {
+            v.push((format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()), p));
+        }
+    }
+    v
 }

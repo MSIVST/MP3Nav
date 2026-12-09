@@ -117,6 +117,12 @@ impl Decoder {
         }
     }
 
+    /// Drops only the bit reservoir (the stream layer calls it when it skips non-zero junk or an
+    /// incompatible frame); the filter state stays.
+    pub fn drop_reservoir(&mut self) {
+        self.reservoir.reset();
+    }
+
     /// Decodes the first frame at or after `input[0]`, skipping the junk before it, into
     /// interleaved `pcm` (SPEC 6).
     pub fn decode_frame(&mut self, input: &[u8], pcm: &mut [i16]) -> Decode {
