@@ -3,8 +3,9 @@
 A clean-room MPEG audio decoder in Rust for bare-metal ARM1176 firmware, to replace MP3Nav (hardened
 Rockbox libMAD, GPL). It keeps MP3Nav's C interface. Licence: MIT OR Apache-2.0.
 
-**Status (2026-12-09):** plans 1 and 2 implemented: the Layer I, II and III frame decoder (MPEG-1,
-2, 2.5), the C frame API (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`), and host and ARM1176 test
+**Status (2026-12-09):** plans 1 to 3 implemented: the Layer I, II and III frame decoder (MPEG-1,
+2, 2.5), the C frame API (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`), the stream API
+(`mp3nav_rs.h`, `mp3nav_rs_onstack.h`: open, read, gapless trim, seek), and host and ARM1176 test
 tooling. Every gate passes on ARM1176 (see below).
 
 | Document | Content |
@@ -12,6 +13,7 @@ tooling. Every gate passes on ARM1176 (see below).
 | `spec/SPEC.md` | Targets (precision, speed, memory, formats, damaged input), clean-room rules, normative references, C interface, verification |
 | `docs/superpowers/plans/2026-12-02-layer3-frame-decoder.md` | Plan 1: the Layer III frame decoder, its C API, and host and ARM1176 test tooling |
 | `docs/superpowers/plans/2026-12-08-layers-1-2.md` | Plan 2: Layers I and II, their host and ARM1176 gates, and the C API test |
+| `docs/superpowers/plans/2026-12-09-stream-api.md` | Plan 3: the stream API (tags, gapless, seek), its C API and run-on-stack variants, and its ARM1176 gates |
 
 Targets, measured on ARM1176 in emulation:
 - Helix's speed and memory.
@@ -25,7 +27,7 @@ optimisation level, and that a panic-free link can be proven.
 **Clean-room rule:** decoder code is written only from the ISO standards and the public-domain
 sources named in `spec/SPEC.md` §2. Read §2 before contributing.
 
-## Measured (plan 2, 2026-12-09; the Layer III rows were first measured in plan 1)
+## Measured (plan 3, 2026-12-09; the Layer III rows were first measured in plan 1)
 
 Instruction counts in emulation (Unicorn, CPU model ARM1176), not hardware cycles: multiplies, loads
 with interlocks and taken branches cost more than one cycle on the real core. Build `mp3nav_rs_O3`
@@ -40,16 +42,34 @@ Toolchain: rustc 1.98.0-nightly (f28ac764c, commit-date 2026-06-23, LLVM 22.1.7)
 |---|---|---|---|---|
 | T1 | RMS error vs FFmpeg float ≤ 0.31 LSB | 0.2896 worst (`m1_cbr192_joint_sweep`) | the 22 files of the host gate: Layer III `valid/` (12), `container/` (8), 2 music excerpts | pass |
 | T2 | Worst sample error ≤ 2 LSB | 0.68 (`m25_cbr32_11k_joint_sweep`) | same 22 | pass |
-| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 23.01 (`-s`: 32.54); Helix 11.9 | `music_128k_stereo.mp3` | pass |
-| T4 | ≤ 28.2, 320 kbit/s music | 27.82 (`-s`: 39.06); Helix 14.1 | `music_320k_stereo.mp3` | pass |
-| T5 | Worst single frame ≤ 33.8 M instr/s | 31.56 (`-s`: 45.66; `music_320k_stereo`); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.61 | same 22 | pass |
+| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 22.97 (`-s`: 32.54); Helix 11.9 | `music_128k_stereo.mp3` | pass |
+| T4 | ≤ 28.2, 320 kbit/s music | 27.77 (`-s`: 39.06); Helix 14.1 | `music_320k_stereo.mp3` | pass |
+| T5 | Worst single frame ≤ 33.8 M instr/s | 31.54 (`-s`: 45.66; `music_320k_stereo`); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.61 | same 22 | pass |
 | T6 | Decoder state ≤ 24,576 B | 22,344 (`mp3nav_frame_memsize()`; `Decoder` is 22,340, of which the Layer I/II `Side` is 320) | every run (137 per build) | pass |
-| T7 | Peak stack ≤ 2,048 B | O3 / `-s`, per run set, including the adapter's frames: 1,572 / 1,884 on each of the 22 Layer III gate files and the 2 check files; 716 / 1,116 on each of the 42 Layer I/II files; damaged files 1,832 / 1,884 (O3: set by data on which the IMDCT takes its i64 path, `huff_bigval_last_inplace_m1` and CVE files 00211 and 00212). Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
-| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | 51,740 (text 35,080, rodata 16,660); plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames); `O3`: 83,020 | `mp3nav_rs_s` link map | reported |
-| §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length | worst 0.33 of its limit (`pristine_mad_layer_III_layer3_3043`, 691,644 instructions, 7,147 B); `-s` 0.44 (same file, 922,536) | `malformed/`, `fuzz/`, `cve/` (29 files, the 4 Layer II files now decoded) | pass |
+| T7 | Peak stack ≤ 2,048 B | O3 / `-s`, per run set, including the adapter's frames: 1,612 / 1,932 on each of the 22 Layer III gate files and the 2 check files; 756 / 1,164 on each of the 42 Layer I/II files; damaged files 1,872 / 1,932 (O3: set by data on which the IMDCT takes its i64 path, `huff_bigval_last_inplace_m1` and CVE files 00211 and 00212). Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
+| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | frame API build: 51,956 (text 35,296, rodata 16,660); plan 2: 51,740; plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames); `O3`: 83,128. Build with the stream API linked (`mp3nav_rs_s_stream`): 64,047 (text 47,376, rodata 16,671), +12,091 for the stream layer | `mp3nav_rs_s` link map | reported |
+| §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length | worst 0.88 of its limit (`ff_mdb_max_last_m1` and `ff_mdb_max_mid_m1`: one call skips the whole 123,840 B free-format file, 3,522,640 instructions; limit 3,981,440); `-s` 3,523,551 (same files). Worst file that is not free-format: 0.35 (`pristine_mad_layer_III_layer3_3043`, 743,410 instructions, 7,147 B) | `malformed/`, `fuzz/`, `cve/` (29 files, the 4 Layer II files now decoded) | pass |
 | L1/L2 | T1/T2 against FFmpeg on the Layer I/II set (SPEC has no Layer I/II speed target) | RMS 0.2903 (`gen/l1_m25_11k_mono_128`), max 0.82 (`l2_m1_44k_stereo_192_loud`); both builds; host gate: no failing CRC and a checked CRC on every protected file, no dropped frame, and a decoded length less than one frame (384 samples per channel for Layer I, 1,152 for Layer II) from FFmpeg's; all 42 files decode exactly the reference length | 42: the 4 Layer II `valid/` fixtures, 29 generated streams (`gen_l12`), 9 libtwolame encodes | pass |
-| L1/L2 speed | Reported | worst file 38.68 M instr/s (`-s`: 48.15), worst frame 42.93 (`-s`: 52.65), both on `tl_44100_2ch_384k_dual` | same 42 | reported |
+| L1/L2 speed | Reported | worst file 38.68 M instr/s (`-s`: 48.16), worst frame 42.93 (`-s`: 52.65), both on `tl_44100_2ch_384k_dual` | same 42 | reported |
 | §3 | No panic path, no unaligned access, Thumb callers | both builds link with the panic probe; 0 unaligned accesses; Thumb-harness PCM = ARM-harness PCM | `--check` and Thumb runs on 2 Layer III files; `--check` also on the 42 Layer I/II files (first 4,096 B of each) | pass |
+
+Stream API (plan 3), through `mp3nav_open_memory` (`mem` = `mp3nav_memsize(8192)` bytes) and
+`mp3nav_read(1152)` to the end, on the same ARM1176 harness (`run_bench.py --stream`; per call: instructions,
+painted stack, skipped frames, PCM), O3 / `-s`. The PCM, open and end results, format, duration and
+skipped count equal the host `stream_dump`'s in both builds.
+
+| # | Target | Measured | Files | Result |
+|---|---|---|---|---|
+| Stream PCM | ARM = host (`stream_dump`), and the host's sample counts equal FFmpeg's (`tools/stream_checks.py`) | 98 / 98 files, both builds | 16 `valid/` (without `ff_*`), 8 `container/`, 1 `stream/`, 2 music excerpts, 42 Layer I/II, 29 damaged (`malformed/`, `fuzz/`, `cve/`) | pass |
+| Seeks | The PCM of 4 reads after each seek equals the prefix of `stream_dump --seek T` | 11 / 11 files, both builds | `lame_cbr128_stereo`, `lame_t_cbr160` and `l2_m1_192_stereo_sweep` (CBR, seeks to 30,000, 12,000 and 66,000), and the 4 on-stack and 2 + 2 Thumb runs below | pass |
+| Run on stack | The `_onstack` variants (private 4,096-word stack, memory callbacks) equal the plain runs | 4 / 4 files, both builds | `lame_cbr128_stereo`, `lame_vbr2_joint`, `m2_cbr64_22k_mono_sweep`, `l2_m1_192_stereo_sweep` (open, read to the end, seeks to 30,000 and 12,000) | pass |
+| T7, stream | ≤ 2,048 B per call | plain, open / read / seek: 680 / 1,872 / 1,676 (`-s`: 616 / 1,924 / 1,988) over 107 runs (27 + 42 + 3 + 4 + 29 + 2); `--onstack` private stack: 712 / 1,620 / 1,684 (`-s`: 648 / 1,940 / 2,004) | every run | pass |
+| T7, main stack | ≤ 256 B under `--onstack` (measured below `stream_main`'s sp, so the library's frames only) | open / read / seek 56 / 40 / 40, both builds | the 6 `--onstack` runs | pass |
+| §3 | 0 unaligned accesses in the stream calls; Thumb harness | 0 on `--check` runs with open, read to the end and seeks (first 4,096 B); Thumb-harness PCM (plain and `--onstack`) = ARM-harness PCM | 4 files; 2 files | pass |
+| §6.1 Limits | Valid files: read ≤ 2,000,000; open ≤ 2,000,000 + 16 per byte; seek ≤ 2,000,000 x 22 + 16 per byte (SPEC allows a seek to decode or drop 21 frames) | worst read 1,151,744 (`tl_44100_2ch_384k_dual`; `-s` 1,405,343); worst open 191,335 (`l2_m1_384_stereo_clicks`; `-s` 193,960); worst seek 7,079,047 (`l2_m1_192_stereo_sweep`; `-s` 9,120,884; limit 44,581,792) | 76 runs | pass |
+| §7 | Damaged files: each call ends; read ≤ 2,000,000 x (1 + frames skipped) + 16 per byte | worst read 724,121 (`l2_alloc_max_last_lsf`, limit 2,193,920; `-s` 854,419, `pristine_II_samples_layer12_303`); worst open 875,220 (`ff_mdb_max_mid_m1`, limit 3,981,440; `-s` 2,350,361) | `malformed/`, `fuzz/`, `cve/` (29 files) | pass |
+| Memory | `mp3nav_memsize(8192)` ≤ 38,312 | 35,472 | measured on the target | pass |
+| Stream speed | Reported | 23.26 and 28.15 M instr per audio second on the 128 and 320 kbit/s music (`-s`: 32.83 and 39.44), against 22.97 and 27.77 for the frame API alone: open, reads and the trim add 0.3 to 0.4 M/s | the 2 music excerpts | reported |
 
 The ARM PCM equals the host `decode_raw` PCM on all 22 Layer III files and all 42 Layer I/II files, in both builds. Layer I/II stack is below Layer III's (static frame sizes from disassembly, not measured: `mp3nav_frame_decode` 128 B and `frame_l12` 144 B at O3, 112 B and 152 B at `-s`). The Layer III gate files' stack rose from 1,428 to 1,572 B (O3; `-s` 1,804 to 1,884) when `frame_l3` became its own frame; the `id3v24_art_footer_vbr2_v1` rise to 1,768 B in the first plan 2 build was the Layer I/II path: four false syncs inside the tag (1 Layer I, 3 Layer II) reached `frame_l12` and its 752 B frame, and it is 1,572 B now. Where the instructions
 go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes added 0.04 M/s):
@@ -57,21 +77,76 @@ synthesis 41% (9.5 M/s), hybrid filter bank 27% (6.2), Huffman and bit reading 1
 requantisation 10% (2.4), stereo 5% (1.1), memory copies 3% (0.7). The IMDCT keeps its i32 path on
 all 22 gate files; some damaged data takes the i64 path (2 of the 3 CVE files and 1 of the 3 `huff_bigval_*` files).
 
+## Stream API (plan 3)
+
+`mp3nav_rs.h` is MP3Nav's `mp3nav.h` (same names, types and values); `mp3nav_rs_onstack.h` is its
+`mp3nav_onstack.h`. SPEC §6.1 is the contract.
+
+```c
+#include "mp3nav_rs.h"
+
+mp3nav_stream *s;
+void *mem = malloc(mp3nav_memsize(MP3NAV_DEFAULT_WINDOW));         /* 8-aligned */
+if (mp3nav_open_memory(&s, mem, mp3nav_memsize(MP3NAV_DEFAULT_WINDOW), data, len) != MP3NAV_OK)
+    return;                                  /* or mp3nav_open(&s, mem, size, datasource, &callbacks) */
+short pcm[MP3NAV_MAX_FRAME * 2];             /* interleaved; capacity counts samples per channel */
+int n;
+while ((n = mp3nav_read(s, pcm, MP3NAV_MAX_FRAME)) > 0)
+    play(pcm, n, mp3nav_channels(s), mp3nav_rate(s));
+mp3nav_seek(s, mp3nav_rate(s) * 30LL);       /* output samples; mp3nav_tell() is the position */
+mp3nav_close(s);                             /* frees nothing: all state is in mem */
+```
+
+- **How input arrives:** the stream reads through an input window inside `mem` (the fixed part of
+  `mp3nav_memsize()` plus the window, at least `MP3NAV_MIN_WINDOW` = 4,096 bytes), by `read`
+  callbacks of any size or from memory. The output is the same for every window size, every way the
+  callback splits the data and for callbacks and memory. A source with `seek` and `tell` is
+  seekable; without them the stream is forward-only (`mp3nav_seek` returns `MP3NAV_ERR_UNSUP`).
+  Any number of streams can be open at once, each in its own `mem`.
+- **Open:** skips ID3v2 tags, excludes trailing ID3v1 and APEv2 tags, finds the first confirmed frame
+  within 65,536 bytes, and reads the Xing/Info tag and the LAME extension.
+- **Gapless:** with a LAME extension the output starts at decoded sample D + 529 and, with the frame
+  count F as well, ends before F x spf + 529 - P. `mp3nav_duration()` is exact (`mp3nav_duration_exact()`
+  = 1) when F is present and the file is not several files joined; otherwise it is estimated from the
+  bitrate, or -1 when the source is forward-only.
+- **Seek:** `mp3nav_seek(s, 0)` returns to the state after open and repeats the output exactly. A
+  CBR seek is sample-exact. Other seeks use the Xing table or the mean bitrate and are estimates
+  (within one frame on the LAME fixtures). A seek decodes or drops at most 21 frames.
+- **Damaged input:** a frame the decoder drops is skipped and counted (`mp3nav_skipped_frames`); zero
+  bytes between frames are skipped silently; any other junk drops the bit reservoir; a read
+  decodes at most one frame. After `MP3NAV_ERR_DECODE`, `read` and `seek` keep returning it.
+- **Run on stack:** `mp3nav_open_onstack`, `mp3nav_read_onstack` and `mp3nav_seek_onstack` run the call
+  with sp at the top of a stack that the caller gives (`MP3NAV_ONSTACK_WORDS` = 1,024 words) through a
+  `run_on_stack(fn, arg, base, words)` function of the caller's. `tools/arm/start.S` has one in ARM
+  state; declare yours `.type %function`, or a Thumb caller's `bl` runs it as Thumb.
+- **Limits:** each call decodes, drops or scans at most one frame's worth of work: 2,000,000
+  instructions plus 16 per byte skipped or read (SPEC §7, §6.1 Limits). A seek is bounded by the 21
+  frames it may decode or drop.
+
 ## Known limitations of the frame API (plans 1 and 2)
 
 - A false sync inside an ID3v2 tag (in album art, for example) can still decode as a frame of
   garbage when it needs no main data from before it (`main_data_begin` 0); the §7 junk rule
   starves the others (on `id3v24_art_footer_vbr2_v1` none decode now). The frame API has no
-  look-ahead; plan 3's stream API skips tags (ledger R29).
+  look-ahead; the stream API skips tags and confirms each frame against the next header (ledger R29).
 - Non-zero junk between frames (anything but zero bytes: a damaged header, unstripped ICY metadata)
   drops the bit reservoir, so the frames after it that reference earlier main data are `Bad`: a
   short dropout instead of misaligned audio (SPEC §7, ledger R31, R35).
 - A protected frame whose CRC fails is still decoded. Rust callers see the failure in
   `FrameInfo.crc_ok`; the C `mp3nav_frame_info` has no field for it.
-- Free-format streams (bitrate index 0) are rejected: their frames are skipped as junk.
+- Free-format streams (bitrate index 0) are rejected: their frames are skipped as junk; one call
+  skips the whole free-format `malformed/` file (123,840 B, 3.5 M instructions, 0.88 of the bound).
 - A Layer III frame with damaged layer bits can decode as a Layer I or II frame of bounded garbage
-  (and false syncs inside tags can do the same) until plan 3's header check.
+  (and false syncs inside tags can do the same); the stream API checks consecutive headers (SPEC §7).
 - Speed figures are emulator instruction counts, not ARM1176 cycles (see above).
+
+## Known limitations of the stream API (plan 3)
+
+- Only CBR seeks are sample-exact. A seek in a VBR file (Xing table or mean bitrate) is an estimate
+  (SPEC §6.1, Accuracy), and the end bound after it applies at the estimated position.
+- A forward-only source cannot seek, and has no duration unless a Xing tag gives the frame count.
+- Free-format streams are not played (as for the frame API).
+- Speed and stack figures are for the ARM1176 emulator (see above); the unit has not run this build.
 
 ## Commands
 
@@ -79,6 +154,7 @@ all 22 gate files; some damaged data takes the i64 path (2 of the 3 CVE files an
 cargo test -p mp3nav-core                 # host tests (fixtures: MP3NAV_FIXTURES)
 cargo test -p mp3nav-ffi                  # C API argument handling on the host
 python -P tools/precision.py              # host precision gate (T1, T2) against FFmpeg, Layer III and Layer I/II sets
+python -P tools/stream_checks.py          # host stream gate: stream_dump's sample counts against FFmpeg's, Layers I to III
 python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
 python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (pinned nightly, Arm GNU 14.2)
 python -P tools/arm/gates.py target/arm --require-music   # ARM gates, after the run_bench.py runs in its docstring

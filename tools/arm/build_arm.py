@@ -14,6 +14,10 @@ link that succeeds proves that no panic path is left.
 --thumb-harness: also builds <variant>_thumb, with bench_main.c and the adapter compiled with
 -mthumb (start.S stays ARM), to check that Thumb callers reach the ARM decoder (gates.py).
 
+Stream builds (plan 3): <variant>_stream (and <variant>_stream_thumb with --thumb-harness) link
+start.S (run_on_stack), bench_main.c (-DBENCH_STREAM) and adapt_stream_api.c instead of
+adapt_frame_api.c; run_bench.py --stream drives them.
+
 The nightly is pinned (R34): the build stops unless rustc +nightly -Vv reports commit-date
 2026-06-23, the toolchain of the published gates; --any-nightly builds with another nightly, and
 gates.py then says that its numbers are not from the published toolchain.
@@ -38,6 +42,7 @@ LIB = 'libmp3nav_ffi.a'
 VARIANTS = {'mp3nav_rs_O3': ('release', 'O3'), 'mp3nav_rs_s': ('release-size', 'Os')}
 CPU = ['-mcpu=arm1176jzf-s', '-mno-unaligned-access', '-mfloat-abi=soft']
 CFLAGS = ['-O2', '-ffunction-sections', '-fdata-sections', '-DNDEBUG', '-g0']
+STREAM_SYMS = ('stream_mark', 'stream_priv', 'run_on_stack')
 SYMS = ('_start', 'bench_done', 'bench_mark', 'bench_main', '__stack_bottom', '__stack_top', '__heap_start')
 KINDS = (('.text', 'text'), ('.glue', 'text'), ('.vfp11', 'text'), ('.v4_bx', 'text'), ('.ARM.ex', 'text'),
          ('.rodata', 'rodata'), ('.data', 'data'), ('.bss', 'bss'), ('COMMON', 'bss'))
@@ -117,17 +122,18 @@ def symbols(elf):
     return syms
 
 
-def link(name, lib, opt, thumb, out):
+def link(name, lib, opt, thumb, out, stream=False):
     bdir = out / name
     if bdir.exists():
         shutil.rmtree(bdir)
     bdir.mkdir(parents=True)
     shutil.copyfile(lib, bdir / LIB)
     objs = []
-    for src in ('start.S', 'bench_main.c', 'adapt_frame_api.c'):
+    for src in ('start.S', 'bench_main.c', 'adapt_stream_api.c' if stream else 'adapt_frame_api.c'):
         mode = '-mthumb' if thumb and src.endswith('.c') else '-marm'
         obj = bdir / (pathlib.Path(src).stem + '.o')
-        run([tool('gcc'), *CPU, mode, *CFLAGS, f'-I{HERE}', f'-I{INCLUDE}', '-c', HERE / src, '-o', obj])
+        run([tool('gcc'), *CPU, mode, *CFLAGS, *(['-DBENCH_STREAM'] if stream else []), f'-I{HERE}',
+             f'-I{INCLUDE}', '-c', HERE / src, '-o', obj])
         objs.append(obj)
     elf, mapf = bdir / 'bench.elf', bdir / 'bench.map'
     run([tool('gcc'), *CPU, '-marm', '-nostartfiles', '--specs=nano.specs', '-T', HERE / 'bench.ld',
@@ -142,7 +148,8 @@ def link(name, lib, opt, thumb, out):
           f'{sum(sizes.get("harness", {}).values()):5d}  libgcc {sum(sizes.get("libgcc", {}).values()):5d}  '
           f'libc {sum(sizes.get("libc", {}).values()):5d}' + ('  THUMB CODE LINKED' if thumb_code else ''))
     return {'decoder': 'mp3nav_rs', 'opt': opt, 'elf': str(elf), 'vfp': False,
-            'syms': {k: syms[k] for k in SYMS}, 'thumb_code': thumb_code, 'thumb_harness': thumb,
+            'syms': {k: syms[k] for k in (tuple(x for x in SYMS if x != 'bench_mark') + STREAM_SYMS if stream else SYMS)}, 'thumb_code': thumb_code,
+            'thumb_harness': thumb, 'stream': stream,
             'sizes': sizes}
 
 
@@ -156,8 +163,10 @@ def main():
     for name, (profile, opt) in VARIANTS.items():
         lib = cargo(profile)
         manifest[name] = link(name, lib, opt, False, out)
+        manifest[name + '_stream'] = link(name + '_stream', lib, opt, False, out, True)
         if '--thumb-harness' in sys.argv:
             manifest[name + '_thumb'] = link(name + '_thumb', lib, opt, True, out)
+            manifest[name + '_stream_thumb'] = link(name + '_stream_thumb', lib, opt, True, out, True)
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=1), newline='\n')
     return 0
 

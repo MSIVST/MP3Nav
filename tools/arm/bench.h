@@ -24,6 +24,30 @@ struct bench_ctx {
 
 #define BENCH_CTX 0x00F00000UL
 
+/* Stream harness (adapt_stream_api.c), at STREAM_CTX in the same page: written by run_bench.py
+ * before start (in) and by stream_main (out). */
+#define STREAM_MAX_SEEKS 8
+#define STREAM_READS_AFTER_SEEK 4
+#define STREAM_PRIV_WORDS 4096          /* the private stack of --onstack runs: 16 KB */
+struct stream_ctx {
+   unsigned long flags;                 /* in: STREAM_FULL (read to the end), STREAM_ONSTACK */
+   unsigned long n_seeks;               /* in: seek targets (samples), each followed by 4 reads */
+   unsigned long seeks[STREAM_MAX_SEEKS];
+   long open_rc;                        /* out: mp3nav_open's result */
+   long end_rc;                         /* out: the result that ended the full read (0 = end) */
+   long channels;
+   long rate;
+   unsigned long dur_lo, dur_hi;        /* out: mp3nav_duration (two's complement, 64 bit) */
+   unsigned long exact;
+   unsigned long memsize;               /* out: mp3nav_memsize(MP3NAV_DEFAULT_WINDOW) */
+};
+#define STREAM_CTX (BENCH_CTX + 0x100UL)
+#define STREAM_FULL 1UL
+#define STREAM_ONSTACK 2UL
+/* stream_mark(seq, kind, result, skipped): no-op the runner hooks after each stream call. */
+enum { MARK_BEGIN = 0, MARK_OPEN = 1, MARK_READ = 2, MARK_SEEK = 3 };
+void stream_main(struct bench_ctx *c);
+
 /* Adapter contract, one per decoder:
  * dec_open: allocate (malloc) and initialise one decoder. 0 = ok.
  * dec_frame: decode the next frame from in[0..avail). Set *used (bytes to advance; 0 = stop).

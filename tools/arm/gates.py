@@ -47,9 +47,41 @@ Prints the toolchain that build_arm.py recorded, each gate with its value, then 
 ARM GATES FAIL; the verdict line names skipped gates and numbers from a nightly other than the
 pinned one (build_arm.py --any-nightly), which are not from the published toolchain.
 
+Stream API (plan 3; SPEC 6.1, 7, 8, 9). RESULTS_DIR must also hold the run_bench.py --stream outputs
+of the <variant>_stream builds and of the _stream_thumb builds, for V = O3 and s. With F, M, L and
+R as above, SB="python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_${V}_stream"
+and TB the same with mp3nav_rs_${V}_stream_thumb:
+  $SB target/arm/r_${V}_stream.json --stream $F/valid/[!f]*.mp3 $F/container/*.mp3 $F/stream/*.mp3       $M/music_128k_stereo.mp3 $M/music_320k_stereo.mp3
+      (the valid files without ff_*, which are free format: the 16 of tools/stream_checks.py)
+  $SB target/arm/r_${V}_stream_l12.json --stream $L
+  $SB target/arm/r_${V}_stream_seek.json --seek 30000,12000,66000 $F/container/lame_cbr128_stereo.mp3       $F/container/lame_t_cbr160.mp3 $F/valid/l2_m1_192_stereo_sweep.mp3
+  C="$F/container/lame_cbr128_stereo.mp3 $F/container/lame_vbr2_joint.mp3      $F/valid/m2_cbr64_22k_mono_sweep.mp3 $F/valid/l2_m1_192_stereo_sweep.mp3"
+  $SB target/arm/r_${V}_stream_check.json --stream --seek 1000,3000 --check $C
+  $SB target/arm/r_${V}_stream_onstack.json --stream --seek 30000,12000 --onstack $C
+  $SB target/arm/r_${V}_stream_damaged.json --stream $F/malformed/*.mp3 $F/fuzz/*.mp3 $F/cve/*.mp3
+  Q="$F/valid/m1_cbr128_stereo_tone.mp3 $F/valid/m2_cbr64_22k_mono_sweep.mp3"
+  $TB target/arm/r_${V}_stream_thumb.json --stream --seek 5000,20000 $Q
+  $TB target/arm/r_${V}_stream_thumb_onstack.json --stream --seek 5000,20000 --onstack $Q
+Stream gates, per variant:
+  PCM      the ARM stream's PCM, open and end results, format, duration and skipped count equal those
+           of the host `stream_dump` on every file of every run above except --check (truncated
+           input); the PCM of each seek's 4 reads equals the prefix of `stream_dump --seek T`; the
+           --onstack and Thumb runs equal the plain runs of the same files
+  T7       open, read and seek each <= 2,048 B in every run; in --onstack runs the private stack
+           <= 2,048 B and the main stack <= 256 B, both measured per call below stream_main's SP
+  check    block count = per-instruction count, and 0 unaligned accesses, on the --check runs
+  SPEC 6.1 Limits, bounded work: valid files: every read <= 2,000,000 instr, every open <=
+           2,000,000 + 16 * file bytes, every seek <= 2,000,000 * 22 + 16 * file bytes (ruling R19:
+           a seek decodes or drops up to 21 frames, and its search skips bytes at 16 instr each);
+           damaged files (SPEC 7): every run completes, every read <= 2,000,000 * (1 + the frames it
+           skipped) + 16 * file bytes, every open as for valid files
+  memory   mp3nav_memsize(8192) <= 38,312
+  reported T8 of the stream build, instr per audio second of the stream on the music files
+A stream set with N = 0, a missing run or a missing build fails.
+
 usage: python -P tools/arm/gates.py RESULTS_DIR [--require-music]
 """
-import importlib.util, json, pathlib, subprocess, sys, tempfile
+import hashlib, importlib.util, json, pathlib, subprocess, sys, tempfile
 
 import numpy as np
 
@@ -62,6 +94,14 @@ RUNS = {'mp3nav_rs_O3': ('r_O3.json', 'r_O3_check.json', 'r_damaged.json', 'r_O3
 GATED = 'mp3nav_rs_O3'
 RMS_GATE, MAX_GATE, T3, T4, T5, T6, T7 = 0.31, 2.0, 23.8, 28.2, 33.8, 24_576, 2_048
 WORK_BASE, WORK_PER_BYTE = 2_000_000, 16
+SEEK_FRAMES = 22                 # ruling R19: a seek decodes or drops up to 21 frames, plus its search
+T7_PRIV, T7_MAIN, MEMSIZE = 2_048, 256, 38_312
+STREAM_CHECK = ('lame_cbr128_stereo.mp3', 'lame_vbr2_joint.mp3', 'm2_cbr64_22k_mono_sweep.mp3',
+                'l2_m1_192_stereo_sweep.mp3')
+STREAM_SEEK = ('lame_cbr128_stereo.mp3', 'lame_t_cbr160.mp3', 'l2_m1_192_stereo_sweep.mp3')
+SEEKS, CHECK_SEEKS, ONSTACK_SEEKS, THUMB_SEEKS = (30000, 12000, 66000), (1000, 3000), (30000, 12000), (5000, 20000)
+OPEN, READ, SEEK = 1, 2, 3       # kinds of run_bench.py's calls: [kind, instr, stack, private stack, result, skipped]
+KIND = {OPEN: 'open', READ: 'read', SEEK: 'seek'}
 
 
 def module(path):
@@ -202,6 +242,196 @@ def bounded_work(g, v, files, names, empty):
            + (f'; {len(mismatch)} without PCM comparable to FFmpeg' if mismatch else ''))
 
 
+class Host:
+    """The host stream_dump, cached per (file, seek): its JSON line and the PCM bytes."""
+
+    def __init__(self, exe, tmp):
+        self.exe, self.raw, self.cache = exe, pathlib.Path(tmp) / 'host.pcm', {}
+
+    def run(self, path, seek=None):
+        key = (path, seek)
+        if path is None:
+            return None, b''
+        if key not in self.cache:
+            cmd = [str(self.exe), str(path), str(self.raw)] + ([] if seek is None else ['--seek', str(seek)])
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            ok = r.returncode == 0
+            self.cache[key] = (json.loads(r.stdout) if ok else None, self.raw.read_bytes() if ok else b'')
+        return self.cache[key]
+
+
+def run_ok(r):
+    """A stream run that completed (no emulator error, harness rc 0)."""
+    return isinstance(r, dict) and 'error' not in r and r.get('rc') == 0 and 'calls' in r
+
+
+def full_match(r, path, host):
+    """One run's read-to-the-end results equal stream_dump's: calls' results, format, PCM."""
+    h, pcm = host.run(path)
+    if not run_ok(r) or h is None or not r.get('full'):
+        return False
+    same = (r['open_rc'], r['end_rc'], r['samples'], r['skipped'], r['pcm_sha256']) == (
+        h['open'], h['end'], h['samples'], h['skipped'], hashlib.sha256(pcm).hexdigest())
+    if same and h['open'] == 0:
+        same = (r['channels'], r['rate'], r['duration'], r['exact']) == (h['channels'], h['rate'], h['duration'], h['exact'])
+    return same
+
+
+def seek_match(r, path, host, targets):
+    """Every seek of a run: its result and the PCM of its 4 reads equal stream_dump --seek T's prefix."""
+    if not run_ok(r) or [q['target'] for q in r['seeks']] != list(targets):
+        return False
+    for q in r['seeks']:
+        h, pcm = host.run(path, q['target'])
+        n = q['samples'] * r['channels'] * 2
+        if h is None or q['rc'] != h['seek'] or len(pcm) < n or hashlib.sha256(pcm[:n]).hexdigest() != q['sha256']:
+            return False
+        reads = q['reads']
+        if q['rc'] == 0 and not ((len(reads) == 4 and all(x > 0 for x in reads)) or
+                                 (reads and reads[-1] <= 0 and len(pcm) == n)):
+            return False            # the reads ended before the host's output did
+    return True
+
+
+def call_limits(r, damaged):
+    """[(kind, instructions, limit)] per call of a run: SPEC 6.1 Limits (R19 for the seek)."""
+    out, prev = [], 0
+    for kind, instr, _stack, _priv, _res, skipped in r['calls']:
+        if kind == OPEN:
+            limit = WORK_BASE + WORK_PER_BYTE * r['file_len']
+        elif kind == SEEK:
+            limit = WORK_BASE * SEEK_FRAMES + WORK_PER_BYTE * r['file_len']
+        elif damaged:
+            limit = WORK_BASE * (1 + max(0, skipped - prev)) + WORK_PER_BYTE * r['file_len']
+        else:
+            limit = WORK_BASE
+        out.append((kind, instr, limit))
+        prev = skipped
+    return out
+
+
+def worst(pairs, kind, damaged):
+    """(instructions, file, limit) of the call of `kind` closest to its limit, and the files over it."""
+    best, over = (0, '', 1), []
+    for n, r in pairs:
+        for k, instr, limit in call_limits(r, damaged):
+            if k == kind:
+                if instr > limit:
+                    over.append(f'{n}:{KIND[kind]}')
+                if instr / limit >= best[0] / best[2]:
+                    best = (instr, n, limit)
+    return best, over
+
+
+def stream_gates(g, out, v, manifest, spec, paths, host, empty):
+    """The stream gates of variant `v` (mp3nav_rs_V). `spec`: (suffix, names, onstack, full, seeks, check)
+    per run file r_V_<suffix>.json; `paths`: name -> fixture path; `empty`: corpus directories without a
+    file."""
+    short = v.removeprefix('mp3nav_rs_')
+    for b in (v + '_stream', v + '_stream_thumb'):
+        g.gate(f'stream build {b}', 'built' if b in manifest else 'missing', 'built', b in manifest,
+               'build_arm.py OUT --thumb-harness' if b not in manifest else '')
+    if v + '_stream_thumb' in manifest:
+        t = manifest[v + '_stream_thumb']['thumb_code']
+        g.gate(f'stream build {v}_stream_thumb', f'thumb code {t}', 'linked', t is True)
+    runs = {}
+    for suffix, names, onstack, full, seeks, check in spec:
+        files = load(g, out / f'r_{short}_{suffix}.json')
+        bad = [n for n in names if not run_ok(files.get(n)) or files[n].get('onstack') != onstack
+               or files[n].get('full') != full or [q['target'] for q in files[n]['seeks']] != list(seeks)]
+        g.gate(f'stream {v} {suffix} runs', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad,
+               ' '.join(bad))
+        runs[suffix] = (files, names, onstack)
+
+    # PCM against the host's stream_dump (every run but --check: its input is truncated)
+    for label, suffixes in (('PCM', ('stream', 'stream_l12', 'stream_damaged')),
+                            ('seek PCM', ('stream_seek', 'stream_onstack', 'stream_thumb', 'stream_thumb_onstack'))):
+        total, diff = 0, []
+        for suffix in suffixes:
+            files, names, _ = runs[suffix]
+            seeks = next(sp[4] for sp in spec if sp[0] == suffix)
+            for n in names:
+                total += 1
+                ok = full_match(files.get(n), paths.get(n), host) if label == 'PCM' else \
+                    seek_match(files.get(n), paths.get(n), host, seeks)
+                if not ok:
+                    diff.append(f'{suffix}/{n}')
+        g.gate(f'stream {v} {label} = host', f'{total - len(diff)}/{total}', 'all', total and not diff, ' '.join(diff))
+    for suffix, label in (('stream_onstack', 'onstack'), ('stream_thumb', 'Thumb'), ('stream_thumb_onstack', 'Thumb onstack')):
+        files, names, _ = runs[suffix]
+        plain = runs['stream'][0]
+        diff = [n for n in names if not (run_ok(files.get(n)) and run_ok(plain.get(n)) and all(
+            files[n][k] == plain[n][k] for k in ('open_rc', 'end_rc', 'samples', 'skipped', 'pcm_sha256')))]
+        g.gate(f'stream {v} {label} = plain', f'{len(names) - len(diff)}/{len(names)}', 'all', names and not diff,
+               ' '.join(diff))
+
+    # T7: the stack of every call; --onstack runs have a private stack and a main stack
+    every = [(n, files.get(n), onstack) for files, names, onstack in runs.values() for n in names]
+    for label, sel, idx, limit in (('', False, 2, T7), ('onstack private ', True, 3, T7_PRIV),
+                                   ('onstack main ', True, 2, T7_MAIN)):
+        rs = [(n, r) for n, r, onstack in every if onstack == sel]
+        measured = [(n, r) for n, r in rs if run_ok(r)]
+        for kind in (OPEN, READ, SEEK):
+            peak = max(((c[idx], n) for n, r in measured for c in r['calls'] if c[0] == kind), default=None)
+            g.gate(f'T7 {v} {label}{KIND[kind]} (B)', 'none' if peak is None else peak[0], f'<= {limit}',
+                   rs and len(measured) == len(rs) and peak is not None and peak[0] <= limit,
+                   f'{len(measured)}/{len(rs)} runs' + ('' if peak is None else f'; {peak[1]}'))
+    leak = [n for n, r, onstack in every if not onstack and run_ok(r) and any(c[3] for c in r['calls'])]
+    g.gate(f'stream {v} private stack unused', len(leak), '0', not leak and every, ' '.join(leak))
+
+    # --check runs: block count = per-instruction count, 0 unaligned accesses
+    files, names, _ = runs['stream_check']
+    cok = [n for n in names if run_ok(files.get(n))]
+    dirty = [n for n in cok if files[n]['unaligned']]
+    g.gate(f'stream check {v} unaligned', sum(len(files[n]['unaligned']) for n in cok), '0',
+           names and len(cok) == len(names) and not dirty, f'{len(cok)}/{len(names)} runs ' + ' '.join(dirty))
+    mismatch = [n for n in cok if files[n].get('count_match') is not True]
+    g.gate(f'stream check {v} count', f'{len(cok) - len(mismatch)}/{len(names)}', 'equal',
+           names and len(cok) == len(names) and not mismatch, ' '.join(mismatch))
+
+    # bounded work: valid files (reads, opens, seeks) and the damaged corpus
+    valid = [(n, files[n]) for s in ('stream', 'stream_l12', 'stream_seek', 'stream_onstack')
+             for files, names, _ in (runs[s],) for n in names if run_ok(files.get(n))]
+    total = sum(len(runs[s][1]) for s in ('stream', 'stream_l12', 'stream_seek', 'stream_onstack'))
+    for kind, text in ((READ, f'<= {WORK_BASE}'), (OPEN, f'<= {WORK_BASE} + 16 B'),
+                       (SEEK, f'<= {WORK_BASE * SEEK_FRAMES} + 16 B')):
+        (instr, name, limit), over = worst(valid, kind, False)
+        g.gate(f'SPEC 6.1 {v} {KIND[kind]} instr', instr, text, total and len(valid) == total and not over,
+               f'worst {name} (limit {limit}); {len(valid)}/{total} runs' + (f'; over {over}' if over else ''))
+    files, names, _ = runs['stream_damaged']
+    dok = [(n, files[n]) for n in names if run_ok(files.get(n))]
+    over = {}
+    for kind in (OPEN, READ):
+        (instr, name, limit), o = worst(dok, kind, True)
+        over[kind] = (instr, name, limit, o)
+    allover = over[OPEN][3] + over[READ][3]
+    g.gate(f'SPEC 7 {v} stream damaged', f'{len(dok) - len(set(x.split(":")[0] for x in allover))}/{len(names)}', 'all',
+           names and len(dok) == len(names) and not allover and not empty,
+           f'worst read {over[READ][1]}: {over[READ][0]} instr (limit {over[READ][2]}), worst open '
+           f'{over[OPEN][1]}: {over[OPEN][0]} (limit {over[OPEN][2]})' + (f'; over {allover}' if allover else '')
+           + (f'; no files in {", ".join(f"{d}/" for d in empty)}' if empty else ''))
+
+    # memory (SPEC 6.1): mp3nav_memsize(8192), measured on the target
+    sizes = {r['memsize'] for n, r, _ in every if run_ok(r)}
+    g.gate(f'memsize(8192) {v} (B)', max(sizes, default='none'), f'<= {MEMSIZE}',
+           every and sizes and len(sizes) == 1 and max(sizes) <= MEMSIZE, f'{len(sizes)} distinct value(s)')
+
+    # reported: speed, heap, size
+    main = runs['stream'][0]
+    for name in MUSIC:
+        if run_ok(main.get(name)):
+            r = main[name]
+            secs = r['samples'] / r['rate']
+            g.info(f'stream {v} M instr/s', f'{sum(c[1] for c in r["calls"]) / secs / 1e6:.2f}', name)
+    heap = max((r['heap'] for n, r, _ in every if run_ok(r)), default='none')
+    g.info(f'stream {v} heap (B)', heap, 'mem of memsize(8192) bytes, bump-allocated')
+    if v + '_stream' in manifest:
+        d = manifest[v + '_stream']['sizes'].get('decoder', {})
+        g.info(f'{"T8" if v == "mp3nav_rs_s" else "size"} {v}_stream (B)',
+               d.get('text', 0) + d.get('rodata', 0) + d.get('data', 0),
+               f'text {d.get("text", 0)} rodata {d.get("rodata", 0)} data {d.get("data", 0)} bss {d.get("bss", 0)}')
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != '--require-music']
     if len(args) != 1:
@@ -280,6 +510,24 @@ def main():
                 and np.array_equal(r['pcm'], arm[v, p.name])
         g.gate(f'Thumb {t} = ARM', f'{same}/{len(CHECK)}', 'all', same == len(CHECK) and manifest[t]['thumb_code'],
                f'thumb code linked: {manifest[t]["thumb_code"]}')
+    stream_checks = module(ROOT / 'tools' / 'stream_checks.py')
+    fixtures = stream_checks.fixture_files() + [p for p in valid if p.name in MUSIC]
+    by_name = {p.name: p for p in fixtures + l12 + damaged + valid}
+    names = [p.name for p in fixtures]
+    spec = [('stream', names, False, True, (), False),
+            ('stream_l12', l12_names, False, True, (), False),
+            ('stream_seek', list(STREAM_SEEK), False, False, SEEKS, False),
+            ('stream_check', list(STREAM_CHECK), False, True, CHECK_SEEKS, True),
+            ('stream_onstack', list(STREAM_CHECK), True, True, ONSTACK_SEEKS, False),
+            ('stream_damaged', [p.name for p in damaged], False, True, (), False),
+            ('stream_thumb', list(CHECK), False, True, THUMB_SEEKS, False),
+            ('stream_thumb_onstack', list(CHECK), True, True, THUMB_SEEKS, False)]
+    missing = sorted({n for sp in spec for n in sp[1]} - set(by_name))
+    g.gate('stream fixtures found', len(names), 'all', not missing and names, ' '.join(missing))
+    with tempfile.TemporaryDirectory() as tmp:
+        host = Host(stream_checks.build(), tmp)
+        for v in RUNS:
+            stream_gates(g, out, v, manifest, spec, by_name, host, empty)
     notes = [f'{", ".join(g.skipped)} skipped: MP3NAV_MUSIC unset'] if g.skipped else []
     if tc is None:
         notes.append('toolchain not recorded')

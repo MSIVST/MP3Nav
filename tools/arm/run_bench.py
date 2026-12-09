@@ -15,15 +15,27 @@ Check run (--check): the first 4 KB of two files, with a per-instruction hook (m
 count as the block hook) and a hook on every memory access (unaligned halfword/word accesses are
 listed: they would fault on a unit with SCTLR.A set).
 
-usage: python -P run_bench.py MANIFEST VARIANT OUT_JSON FILE... [--check]
+Stream runs (plan 3; VARIANT is a <variant>_stream or _stream_thumb build of build_arm.py):
+  --stream     mp3nav_open_memory (mem = mp3nav_memsize(8192) bytes), then mp3nav_read(1152) to the end
+  --seek T,..  after the read to the end (if --stream) or straight after open: mp3nav_seek to each
+               target in turn (samples), then 4 reads
+  --onstack    open, read and seek through the _onstack variants on a private 4,096-word stack
+               (with a memory read/seek/tell callback source instead of open_memory)
+Per call (open, read, seek): instructions, peak stack, and the skipped-frame count after it. The
+stack is painted: the main stack is measured from stream_main's SP (so it is the library's frames),
+the private stack of --onstack from its top, both repainted after every call, so each call has its
+own peak. The PCM is kept as a SHA-256 per run and per seek, for gates.py to compare with the host's
+stream_dump. --check adds the per-instruction and per-access hooks, as for the frame runs.
+
+usage: python -P run_bench.py MANIFEST VARIANT OUT_JSON FILE... [--check] [--stream] [--seek T,..] [--onstack]
 """
-import json, pathlib, struct, subprocess, sys
+import hashlib, json, pathlib, struct, subprocess, sys
 
 import numpy as np
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_MEM_READ,
                      UC_HOOK_MEM_WRITE, UC_MODE_ARM, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, Uc, UcError)
 from unicorn.arm_const import (UC_ARM_REG_C1_C0_2, UC_ARM_REG_CPSR, UC_ARM_REG_FPEXC, UC_ARM_REG_PC,
-                               UC_ARM_REG_R0, UC_CPU_ARM_1176)
+                               UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_CPU_ARM_1176)
 
 CTX, IN, OUT = 0x00F00000, 0x01000000, 0x04000000
 REGIONS = [(0x00100000, 0x100000, UC_PROT_READ | UC_PROT_EXEC),   # ROM: text, rodata
@@ -35,6 +47,11 @@ PAINT = 0xDEADBEEF
 FLUSH_EVERY = 200          # calls between translation-cache flushes (Unicorn 2.1.4 JIT fault workaround)
 CTX_FMT = '<12I'           # struct bench_ctx
 TIMEOUT_US = 3600 * 1000000
+STREAM_CTX_FMT = '<18I'    # struct stream_ctx (bench.h), at CTX + 0x100
+MARK_BEGIN, MARK_OPEN, MARK_READ, MARK_SEEK = 0, 1, 2, 3
+MARK_NAMES = {MARK_OPEN: 'open', MARK_READ: 'read', MARK_SEEK: 'seek'}
+STACK_WINDOW = 0x4000      # bytes below stream_main's SP that are painted and measured after each call
+PRIV_BYTES = 4 * 4096      # STREAM_PRIV_WORDS
 
 
 def page(n):
@@ -138,6 +155,136 @@ def run(m, mp3, check=False, dump_at=None):
             'unaligned': unaligned, 'dump': dump}
 
 
+def signed(v):
+    return v - (1 << 32) if v & 0x80000000 else v
+
+
+def painted_depth(uc, lo, size, top):
+    """Bytes of [lo, lo + size) that were used (from `top` down to the lowest non-paint word), then
+    repainted."""
+    words = np.frombuffer(bytes(uc.mem_read(lo, size)), dtype='<u4')
+    dirty = words != PAINT
+    touched = int(np.argmax(dirty)) if dirty.any() else len(words)
+    uc.mem_write(lo, struct.pack('<I', PAINT) * len(words))
+    return top - (lo + 4 * touched)
+
+
+def run_stream(m, mp3, full, seeks, onstack, check=False):
+    """One stream run (adapt_stream_api.c); see the module docstring."""
+    s = m['syms']
+    out_cap = 48000 * 2 * 120
+    uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    uc.ctl_set_cpu_model(UC_CPU_ARM_1176)
+    for base, size, prot in REGIONS:
+        uc.mem_map(base, size, prot)
+    uc.mem_map(IN, page(len(mp3) + 16))
+    uc.mem_map(OUT, page(out_cap * 2))
+    for vaddr, data in load_segments(m['elf']):
+        uc.mem_write(vaddr, data)
+    stack_lo, stack_hi = s['__stack_bottom'], s['__stack_top']
+    uc.mem_write(stack_lo, struct.pack('<I', PAINT) * ((stack_hi - stack_lo) // 4))
+    priv = s['stream_priv']
+    uc.mem_write(priv, struct.pack('<I', PAINT) * (PRIV_BYTES // 4))
+    uc.mem_write(IN, mp3)
+    uc.mem_write(CTX, struct.pack(CTX_FMT, IN, len(mp3), OUT, out_cap, 0, 0, 0, 0, 0, 0, 0, 0))
+    targets = list(seeks) + [0] * (8 - len(seeks))
+    uc.mem_write(CTX + 0x100, struct.pack(STREAM_CTX_FMT, (1 if full else 0) | (2 if onstack else 0), len(seeks),
+                                          *targets, 0, 0, 0, 0, 0, 0, 0, 0))
+    uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+    uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+    uc.reg_write(UC_ARM_REG_CPSR, 0x1DF)
+
+    cnt = [0]
+    marks = []                    # (seq, kind, result, skipped, instructions so far, stack, priv)
+    stop, faults = [False], []
+    sp_main = [0]
+
+    def on_block(u, addr, size, d):
+        cnt[0] += size >> 2
+
+    def on_mark(u, addr, size, d):
+        seq = u.reg_read(UC_ARM_REG_R0)
+        if marks and marks[-1][0] == seq:
+            return                                             # re-entered after a flush stop
+        if not sp_main[0]:
+            sp_main[0] = struct.unpack('<I', u.mem_read(CTX + 44, 4))[0]
+        top = sp_main[0]
+        depth = painted_depth(u, top - STACK_WINDOW, STACK_WINDOW, top)
+        pdepth = painted_depth(u, priv, PRIV_BYTES, priv + PRIV_BYTES)
+        marks.append((seq, u.reg_read(UC_ARM_REG_R1), signed(u.reg_read(UC_ARM_REG_R2)),
+                      u.reg_read(UC_ARM_REG_R3), cnt[0], depth, pdepth))
+        if len(marks) % FLUSH_EVERY == 0:
+            stop[0] = True
+            u.emu_stop()
+
+    uc.hook_add(UC_HOOK_BLOCK, on_block)
+    uc.hook_add(UC_HOOK_CODE, on_mark, begin=s['stream_mark'], end=s['stream_mark'])
+    uc.hook_add(UC_HOOK_MEM_INVALID, lambda u, a, addr, size, v, d: faults.append((a, hex(addr), size)) and False)
+    icount, unaligned = [0], []
+    if check:
+        def on_insn(u, addr, size, d):
+            icount[0] += 1
+        uc.hook_add(UC_HOOK_CODE, on_insn)
+
+        def on_access(u, a, addr, size, v, d):
+            if (size in (2, 4) and addr % size) or (size == 8 and addr % 4):
+                if len(unaligned) < 20:
+                    unaligned.append((hex(u.reg_read(UC_ARM_REG_PC)), hex(addr), size))
+        uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_access)
+
+    pc = s['_start']
+    while True:
+        try:
+            uc.emu_start(pc, s['bench_done'], timeout=TIMEOUT_US)
+        except UcError as e:
+            return {'error': f'{e} at pc={uc.reg_read(UC_ARM_REG_PC):#x} faults={faults[:3]}'}
+        pc = uc.reg_read(UC_ARM_REG_PC)
+        if pc == s['bench_done']:
+            break
+        if not stop[0]:
+            return {'error': f'stopped at pc={pc:#x} (timeout?) after {cnt[0]} instructions'}
+        stop[0] = False
+        uc.ctl_flush_tb()
+
+    c = struct.unpack(CTX_FMT, uc.mem_read(CTX, 48))
+    x = struct.unpack(STREAM_CTX_FMT, uc.mem_read(CTX + 0x100, 72))
+    rc, samples, heap_peak = signed(c[4]), c[7], c[10]
+    open_rc, end_rc, ch, rate, dur_lo, dur_hi, exact, memsize = (signed(x[10]), signed(x[11]), signed(x[12]),
+                                                                  signed(x[13]), x[14], x[15], x[16], x[17])
+    duration = signed(dur_hi) * (1 << 32) + dur_lo
+    pcm = bytes(uc.mem_read(OUT, samples * 2))
+    calls, seeks_out, cur, off, skipped = [], [], None, 0, 0
+    full_len, full_hash = 0, hashlib.sha256()
+    for i in range(1, len(marks)):
+        seq, kind, res, sk, n_instr, depth, pdepth = marks[i]
+        if kind == MARK_BEGIN:
+            continue                                           # a baseline, not a call
+        calls.append([kind, n_instr - marks[i - 1][4], depth, pdepth, res, sk])
+        skipped = sk
+        if kind == MARK_SEEK:
+            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
+            seeks_out.append(cur)
+        elif kind == MARK_READ:
+            if res > 0:
+                chunk = pcm[off:off + 2 * res * ch]
+                off += len(chunk)
+                if cur is None:
+                    full_len += len(chunk)
+                    full_hash.update(chunk)
+                else:
+                    cur['h'].update(chunk)
+                    cur['samples'] += res
+            if cur is not None:
+                cur['reads'].append(res)
+    for ph in seeks_out:
+        ph['sha256'] = ph.pop('h').hexdigest()
+    return {'rc': rc, 'stream': True, 'full': full, 'onstack': onstack, 'open_rc': open_rc, 'end_rc': end_rc,
+            'channels': ch, 'rate': rate, 'duration': duration, 'exact': exact, 'memsize': memsize,
+            'skipped': skipped, 'samples': full_len // 2 // max(ch, 1), 'pcm_sha256': full_hash.hexdigest(),
+            'calls': calls, 'seeks': seeks_out, 'heap': heap_peak, 'total': cnt[0], 'icount': icount[0],
+            'unaligned': unaligned, 'faults': faults, 'file_len': len(mp3)}
+
+
 def reference(path):
     codec = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
                             'stream=codec_name,channels', '-of', 'csv=p=0', str(path)],
@@ -176,11 +323,59 @@ def compare(pcm, ch, ref):
             'compared_samples': (i1 - i0), 'dec_len': len(x), 'ref_len': len(y)}
 
 
+def main_stream(args, check):
+    """--stream / --seek / --onstack runs: args = MANIFEST VARIANT OUT_JSON FILE..."""
+    full, onstack = '--stream' in sys.argv, '--onstack' in sys.argv
+    seeks = []
+    if '--seek' in sys.argv:
+        seeks = [int(t) for t in sys.argv[sys.argv.index('--seek') + 1].split(',')]
+    if len(seeks) > 8:
+        sys.exit('at most 8 seek targets')
+    manifest = json.loads(pathlib.Path(args[0]).read_text())
+    m = manifest[args[1]]
+    if not m.get('stream'):
+        sys.exit(f'{args[1]} is not a stream build')
+    results = {'variant': args[1], 'decoder': m['decoder'], 'opt': m['opt'], 'sizes': m['sizes'],
+               'thumb_code': m['thumb_code'], 'stream': True, 'files': {}}
+    for f in map(pathlib.Path, args[3:]):
+        data = f.read_bytes()
+        if check:
+            data = data[:4096]
+        r = run_stream(m, data, full, seeks, onstack, check)
+        results['files'][f.name] = r
+        if 'error' in r:
+            print(f'{args[1]} {f.name}: ERROR {r["error"]}', flush=True)
+            continue
+        if check:
+            r['count_match'] = r['icount'] == r['total']
+        worst = {k: max((c[1] for c in r['calls'] if c[0] == i), default=0) for i, k in MARK_NAMES.items()}
+        stack = max((c[2] for c in r['calls']), default=0)
+        priv = max((c[3] for c in r['calls']), default=0)
+        line = (f'{args[1]} {f.name}: open {r["open_rc"]}, {len(r["calls"])} calls, {r["samples"]} samples, '
+                f'skipped {r["skipped"]}, worst instr open/read/seek {worst["open"]}/{worst["read"]}/{worst["seek"]}, '
+                f'stack {stack}, private {priv}, seeks {[(q["target"], q["rc"], q["samples"]) for q in r["seeks"]]}')
+        if check:
+            line += f', block count {r["total"]} vs per-insn {r["icount"]}, unaligned {r["unaligned"][:3]}'
+        print(line, flush=True)
+    pathlib.Path(args[2]).write_text(json.dumps(results, indent=1))
+    return 0
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != '--check']
+    flags = ('--check', '--stream', '--onstack')
+    args, skip = [], False
+    for i, a in enumerate(sys.argv[1:], 1):
+        if skip:
+            skip = False
+        elif a == '--seek':
+            skip = True
+        elif a not in flags:
+            args.append(a)
     check = '--check' in sys.argv
     if len(args) < 4:
         sys.exit(__doc__)
+    if any(f in sys.argv for f in ('--stream', '--seek', '--onstack')):
+        return main_stream(args, check)
     manifest = json.loads(pathlib.Path(args[0]).read_text())
     m = manifest[args[1]]
     out_json = pathlib.Path(args[2])

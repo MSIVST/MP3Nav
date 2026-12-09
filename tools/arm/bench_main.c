@@ -1,5 +1,6 @@
 /* Bare-metal benchmark main: the whole file is in memory; decode it frame by frame straight into
- * the output buffer (no copy). bench_mark() is a no-op the runner hooks to time each call. */
+ * the output buffer (no copy). bench_mark() is a no-op the runner hooks to time each call.
+ * Built with -DBENCH_STREAM, bench_main runs the stream harness (adapt_stream_api.c) instead. */
 #include <stddef.h>
 #include <string.h>
 #include "bench.h"
@@ -37,6 +38,9 @@ void bench_main(void) __attribute__((noinline));
 void bench_main(void)
 {
    struct bench_ctx *c = (struct bench_ctx *)BENCH_CTX;
+#ifdef BENCH_STREAM
+   stream_main(c);
+#else
    unsigned long pos = 0, used;
    unsigned long sp;
    int ch = 0, n;
@@ -64,4 +68,5 @@ void bench_main(void)
          c->empty++;
       }
    }
+#endif
 }
