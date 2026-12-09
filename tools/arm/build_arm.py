@@ -14,11 +14,17 @@ link that succeeds proves that no panic path is left.
 --thumb-harness: also builds <variant>_thumb, with bench_main.c and the adapter compiled with
 -mthumb (start.S stays ARM), to check that Thumb callers reach the ARM decoder (gates.py).
 
-Writes OUT/manifest.json in the format run_bench.py reads. 'sizes' gives linked bytes by owner
+The nightly is pinned (R34): the build stops unless rustc +nightly -Vv reports commit-date
+2026-06-23, the toolchain of the published gates; --any-nightly builds with another nightly, and
+gates.py then says that its numbers are not from the published toolchain.
+
+Writes OUT/manifest.json in the format run_bench.py reads, plus the key 'toolchain': the lines of
+rustc +nightly -Vv, the first line of arm-none-eabi-gcc --version, the pinned and the actual
+commit-date, and whether --any-nightly was given. 'sizes' gives linked bytes by owner
 (decoder = the staticlib: mp3nav-core, mp3nav-ffi, core, compiler_builtins; harness; libgcc;
 libc) and kind (text, rodata, data, bss), from the link map.
 
-usage: python -P tools/arm/build_arm.py OUT [--thumb-harness]
+usage: python -P tools/arm/build_arm.py OUT [--thumb-harness] [--any-nightly]
 """
 import json, os, pathlib, re, shutil, subprocess, sys
 
@@ -27,6 +33,7 @@ ROOT = HERE.parent.parent
 INCLUDE = ROOT / 'crates' / 'mp3nav-ffi' / 'include'
 TOOLS = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin'
 TARGET = 'armv6-none-eabi'
+NIGHTLY = '2026-06-23'      # commit-date of the nightly that the README's gates were measured with
 LIB = 'libmp3nav_ffi.a'
 VARIANTS = {'mp3nav_rs_O3': ('release', 'O3'), 'mp3nav_rs_s': ('release-size', 'Os')}
 CPU = ['-mcpu=arm1176jzf-s', '-mno-unaligned-access', '-mfloat-abi=soft']
@@ -48,6 +55,23 @@ def run(cmd, env=None):
     if r.returncode:
         sys.exit(f'FAILED: {" ".join(map(str, cmd))}\n{r.stdout}{r.stderr}')
     return r.stdout
+
+
+def nightly_date(vv):
+    """The commit-date of rustc -Vv output, or None."""
+    m = re.search(r'^commit-date: (\S+)$', vv, re.M)
+    return m and m.group(1)
+
+
+def toolchain(any_nightly):
+    """The toolchain record of the manifest; exits on a nightly other than NIGHTLY (R34)."""
+    vv = run(['rustc', '+nightly', '-Vv'])
+    date = nightly_date(vv)
+    if date != NIGHTLY and not any_nightly:
+        sys.exit(f'rustc +nightly has commit-date {date}, not the pinned {NIGHTLY} of the published '
+                 f'gates; pass --any-nightly to build with it anyway')
+    return {'rustc': vv.strip().splitlines(), 'gcc': run([tool('gcc'), '--version']).splitlines()[0],
+            'pinned_nightly': NIGHTLY, 'nightly': date, 'any_nightly': any_nightly}
 
 
 def cargo(profile):
@@ -123,12 +147,12 @@ def link(name, lib, opt, thumb, out):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != '--thumb-harness']
+    args = [a for a in sys.argv[1:] if a not in ('--thumb-harness', '--any-nightly')]
     if len(args) != 1:
         sys.exit(__doc__)
+    manifest = {'toolchain': toolchain('--any-nightly' in sys.argv)}
     out = pathlib.Path(args[0]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    manifest = {}
     for name, (profile, opt) in VARIANTS.items():
         lib = cargo(profile)
         manifest[name] = link(name, lib, opt, False, out)

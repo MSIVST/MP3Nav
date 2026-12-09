@@ -17,8 +17,9 @@ For V = O3 (bash; F = MP3NAV_FIXTURES, M = MP3NAV_MUSIC; for s, the last file is
 Gates (plan 1 interim values of SPEC 1):
   T1, T2   RMS <= 0.31 LSB and max <= 2 LSB against FFmpeg on every file of r_V.json
   T3, T4   <= 23.8 and <= 28.2 M instructions per audio second on the 128 and 320 kbit/s music
-           files (skipped with a note when absent); T5 <= 33.8 for the worst single frame of any
-           file of r_V.json. Gated on mp3nav_rs_O3; mp3nav_rs_s is reported.
+           files; T5 <= 33.8 for the worst single frame of any file of r_V.json. Gated on
+           mp3nav_rs_O3; mp3nav_rs_s is reported. With MP3NAV_MUSIC unset, T3 and T4 are skipped
+           and the verdict line names the skip; --require-music makes them FAIL instead.
   T6, T7   heap <= 24,576 B and stack <= 2,048 B in every run
   T8       decoder code + tables (text + rodata + data) of mp3nav_rs_s: reported
   check    block count = per-instruction count, and 0 unaligned accesses
@@ -28,9 +29,13 @@ Gates (plan 1 interim values of SPEC 1):
            here: run_bench.py keeps no PCM)
   Thumb    the PCM of <variant>_thumb (bench_main.c and the adapter built -mthumb) equals the
            ARM harness's on the 2 check files
-Prints each gate with its value, then ARM GATES PASS or ARM GATES FAIL.
+Each gate counts its files or runs as n/N. N comes from the fixtures found (MP3NAV_FIXTURES, see
+tools/precision.py), and a gate with N = 0 fails, so an empty or missing corpus cannot pass.
+Prints the toolchain that build_arm.py recorded, each gate with its value, then ARM GATES PASS or
+ARM GATES FAIL; the verdict line names skipped gates and numbers from a nightly other than the
+pinned one (build_arm.py --any-nightly), which are not from the published toolchain.
 
-usage: python -P tools/arm/gates.py RESULTS_DIR
+usage: python -P tools/arm/gates.py RESULTS_DIR [--require-music]
 """
 import importlib.util, json, pathlib, subprocess, sys, tempfile
 
@@ -57,6 +62,9 @@ def module(path):
 class Gates:
     ok = True
 
+    def __init__(self, require_music):
+        self.require_music, self.skipped = require_music, []
+
     def gate(self, name, value, limit, passed, note=''):
         self.ok &= bool(passed)
         print(f'{name:30s} {value:>16} {limit:>12}  {"PASS" if passed else "FAIL"}  {note}'.rstrip())
@@ -80,43 +88,51 @@ def decoded(files, names):
 
 def speed_and_precision(g, v, files, names):
     bad = decoded(files, names)
-    g.gate(f'{v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', not bad, ' '.join(bad))
+    g.gate(f'{v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad, ' '.join(bad))
     ok = [n for n in names if n not in bad]
-    noref = [n for n in ok if 'rms_lsb' not in files[n]]
-    rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1), default=None)
-    mx = max(ok, key=lambda n: files[n].get('max_lsb', -1), default=None)
-    if rms is None:
+    count = f'{len(ok)}/{len(names)} files'
+    if not ok:
+        for t in ('T1', 'T2') + (('T5',) if v == GATED else ()):
+            g.gate(f'{t} {v}', 'none', 'all', False, f'{count}: no decoded file')
         return
+    noref = [n for n in ok if 'rms_lsb' not in files[n]]
+    rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1))
+    mx = max(ok, key=lambda n: files[n].get('max_lsb', -1))
     g.gate(f'T1 {v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
-           not noref and files[rms]['rms_lsb'] <= RMS_GATE, f'{rms}' + (f'; no reference: {noref}' if noref else ''))
+           not noref and files[rms]['rms_lsb'] <= RMS_GATE,
+           f'{rms}; {count}' + (f'; no reference: {noref}' if noref else ''))
     g.gate(f'T2 {v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
-           not noref and files[mx]['max_lsb'] <= MAX_GATE, mx)
+           not noref and files[mx]['max_lsb'] <= MAX_GATE, f'{mx}; {count}')
     for t, name, limit in (('T3', MUSIC[0], T3), ('T4', MUSIC[1], T4)):
-        if name not in ok:
-            print(f'{t} {v}: skipped, {name} not in the results (set MP3NAV_MUSIC)')
-        elif v == GATED:
-            g.gate(f'{t} {v} M instr/s', f'{files[name]["mips_avg"]:.2f}', f'<= {limit}',
-                   files[name]['mips_avg'] <= limit, name)
+        label, gated = f'{t} {v} M instr/s', v == GATED
+        if name not in names and not (gated and g.require_music):
+            print(f'{t} {v}: skipped, {name} not in the corpus (MP3NAV_MUSIC unset)')
+            if gated:
+                g.skipped.append(t)
+        elif name not in ok:
+            g.gate(label, 'not decoded' if name in names else 'no music', f'<= {limit}', False,
+                   name if name in names else f'{name}: MP3NAV_MUSIC unset, --require-music')
+        elif gated:
+            g.gate(label, f'{files[name]["mips_avg"]:.2f}', f'<= {limit}', files[name]['mips_avg'] <= limit, name)
         else:
-            g.info(f'{t} {v} M instr/s', f'{files[name]["mips_avg"]:.2f}', name)
+            g.info(label, f'{files[name]["mips_avg"]:.2f}', name)
     peak = max(ok, key=lambda n: files[n]['mips_peak'])
     if v == GATED:
         g.gate(f'T5 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', f'<= {T5}',
-               files[peak]['mips_peak'] <= T5, peak)
+               files[peak]['mips_peak'] <= T5, f'{peak}; {count}')
     else:
-        g.info(f'T5 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', peak)
+        g.info(f'T5 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', f'{peak}; {count}')
 
 
 def check_runs(g, v, files):
     bad = decoded(files, CHECK)
+    g.gate(f'check {v} runs', f'{len(CHECK) - len(bad)}/{len(CHECK)}', 'all', not bad, ' '.join(bad))
     for n in CHECK:
         if n in bad:
             continue
         r = files[n]
         g.gate(f'check {v} count', f'{r["total"]}={r["icount"]}', 'equal', r.get('count_match') is True, n)
         g.gate(f'check {v} unaligned', len(r['unaligned']), '0', not r['unaligned'], f'{n} {r["unaligned"][:3]}')
-    if bad:
-        g.gate(f'check {v} runs', ' '.join(bad), 'present', False)
 
 
 def bounded_work(g, v, files, names):
@@ -131,21 +147,25 @@ def bounded_work(g, v, files, names):
     worst = max(ok, key=lambda n: files[n]['max_call_instr'] / (WORK_BASE + WORK_PER_BYTE * files[n]['file_len']),
                 default=None)
     note = f'worst {worst}: {files[worst]["max_call_instr"]} instr, {files[worst]["file_len"]} B' if worst else ''
-    g.gate(f'SPEC 7 {v} bounded work', f'{len(ok) - len(over)}/{len(names)}', 'all', not bad and not over,
+    g.gate(f'SPEC 7 {v} bounded work', f'{len(ok) - len(over)}/{len(names)}', 'all', names and not bad and not over,
            note + (f'; failed {bad + over}' if bad or over else '')
            + (f'; {len(mismatch)} without PCM comparable to FFmpeg' if mismatch else ''))
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != '--require-music']
+    if len(args) != 1:
         sys.exit(__doc__)
-    out = pathlib.Path(sys.argv[1])
+    out = pathlib.Path(args[0])
     precision = module(ROOT / 'tools' / 'precision.py')
     run_bench = module(HERE / 'run_bench.py')
     manifest = json.loads((out / 'manifest.json').read_text())
     valid = precision.files()
     damaged = sorted(p for d in ('malformed', 'fuzz', 'cve') for p in (precision.FIXTURES / d).glob('*.mp3'))
-    g = Gates()
+    g = Gates('--require-music' in sys.argv)
+    tc = manifest.get('toolchain')
+    print(f'toolchain: {tc["rustc"][0]} (commit-date {tc["nightly"]}, pinned {tc["pinned_nightly"]}); {tc["gcc"]}'
+          if tc else 'toolchain: not recorded in manifest.json')
     print(f'{"gate":30s} {"value":>16} {"limit":>12}')
     for v, (main_json, check_json, damaged_json) in RUNS.items():
         files = load(g, out / main_json)
@@ -153,11 +173,12 @@ def main():
         runs = [files, load(g, out / check_json), load(g, out / damaged_json)]
         check_runs(g, v, runs[1])
         bounded_work(g, v, runs[2], [p.name for p in damaged])
-        rs = [r for f in runs for r in f.values() if 'heap' in r]
-        if rs:
-            heap, stack = max(r['heap'] for r in rs), max(r['stack'] for r in rs)
-            g.gate(f'T6 {v} heap (B)', heap, f'<= {T6}', heap <= T6, f'{len(rs)} runs')
-            g.gate(f'T7 {v} stack (B)', stack, f'<= {T7}', stack <= T7, f'{len(rs)} runs')
+        rs = [r for f in runs for r in f.values()]
+        hs = [r for r in rs if 'heap' in r and 'stack' in r]
+        heap, stack = (max(r['heap'] for r in hs), max(r['stack'] for r in hs)) if hs else ('none', 'none')
+        measured = bool(hs) and len(hs) == len(rs)
+        g.gate(f'T6 {v} heap (B)', heap, f'<= {T6}', measured and heap <= T6, f'{len(hs)}/{len(rs)} runs measured')
+        g.gate(f'T7 {v} stack (B)', stack, f'<= {T7}', measured and stack <= T7, f'{len(hs)}/{len(rs)} runs measured')
         if v in manifest:
             d = manifest[v]['sizes'].get('decoder', {})
             g.info(f'{"T8" if v == "mp3nav_rs_s" else "size"} {v} (B)',
@@ -175,13 +196,17 @@ def main():
                 continue
             diff = []
             for p in valid:
+                if not p.is_file():
+                    diff.append(p.name)
+                    continue
                 subprocess.run([str(exe), str(p), str(raw)], capture_output=True, check=True)
                 host = np.fromfile(raw, dtype='<i2')
                 r = run_bench.run(manifest[v], p.read_bytes())
                 arm[v, p.name] = r.get('pcm')
                 if r.get('pcm') is None or r['rc'] != 0 or not np.array_equal(r['pcm'], host):
                     diff.append(p.name)
-            g.gate(f'PCM {v} = host', f'{len(valid) - len(diff)}/{len(valid)}', 'all', not diff, ' '.join(diff))
+            g.gate(f'PCM {v} = host', f'{len(valid) - len(diff)}/{len(valid)}', 'all', valid and not diff,
+                   ' '.join(diff))
 
     for v in RUNS:
         t = v + '_thumb'
@@ -195,7 +220,12 @@ def main():
                 and np.array_equal(r['pcm'], arm[v, p.name])
         g.gate(f'Thumb {t} = ARM', f'{same}/{len(CHECK)}', 'all', same == len(CHECK) and manifest[t]['thumb_code'],
                f'thumb code linked: {manifest[t]["thumb_code"]}')
-    print('ARM GATES PASS' if g.ok else 'ARM GATES FAIL')
+    notes = [f'{", ".join(g.skipped)} skipped: MP3NAV_MUSIC unset'] if g.skipped else []
+    if tc is None:
+        notes.append('toolchain not recorded')
+    elif tc['nightly'] != tc['pinned_nightly']:
+        notes.append(f'not from the published toolchain: nightly {tc["nightly"]}, published {tc["pinned_nightly"]}')
+    print(('ARM GATES PASS' if g.ok else 'ARM GATES FAIL') + (f' ({"; ".join(notes)})' if notes else ''))
     return 0 if g.ok else 1
 
 

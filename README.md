@@ -29,6 +29,11 @@ sources named in `spec/SPEC.md` §2. Read §2 before contributing.
 Instruction counts in emulation (Unicorn, CPU model ARM1176), not hardware cycles: multiplies, loads
 with interlocks and taken branches cost more than one cycle on the real core. Build `mp3nav_rs_O3`
 (profile `release`) unless noted; `mp3nav_rs_s` is profile `release-size` (opt-level "s").
+Toolchain: rustc 1.98.0-nightly (f28ac764c, commit-date 2026-06-23, LLVM 22.1.7) with
+`-Z build-std=core` for `armv6-none-eabi`, and Arm GNU Toolchain 14.2.Rel1 (arm-none-eabi-gcc
+14.2.1 20241119) for the harness and the link. `build_arm.py` refuses another nightly unless given
+`--any-nightly`, and records both versions in `manifest.json`. The numbers come from
+`gates.py --require-music`, run with the two music excerpts.
 
 | # | Target (plan 1 gate) | Measured | Files | Result |
 |---|---|---|---|---|
@@ -56,8 +61,8 @@ cargo test -p mp3nav-core                 # host tests (fixtures: MP3NAV_FIXTURE
 cargo test -p mp3nav-ffi                  # C API argument handling on the host
 python -P tools/precision.py              # host precision gate (T1, T2) against FFmpeg
 python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
-python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (nightly, Arm GNU 14.2)
-python -P tools/arm/gates.py target/arm   # ARM gates, after the run_bench.py runs listed in its docstring
+python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (pinned nightly, Arm GNU 14.2)
+python -P tools/arm/gates.py target/arm --require-music   # ARM gates, after the run_bench.py runs in its docstring
 ```
 
 Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib for ARM; host tests only).
