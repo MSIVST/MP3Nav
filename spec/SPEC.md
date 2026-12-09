@@ -1,7 +1,9 @@
 # MP3Nav-RS specification
 
-Version 0.2, 2026-12-07. Status: approved targets; plan 1 in progress.
+Version 0.3, 2026-12-08. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+plan 2 in progress.
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
+0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -99,8 +101,8 @@ Each item names the clause that governs it. Values the tests rely on are given h
 - **Samples per frame:** Layer I 384; Layer II 1152; Layer III 1152 (MPEG-1) or 576 (MPEG-2/2.5).
 - **CRC:** when protection_bit = 0, a 16-bit CRC follows the header.
   - Polynomial 0x8005, initial value 0xFFFF.
-  - It covers header bytes 2–3 and then the side information (Layer III) or the Layer I/II fields
-    the standard lists.
+  - It covers header bytes 2–3 and then the side information (Layer III), the allocation bits
+    (Layer I), or the allocation and `scfsi` bits (Layer II).
   - A mismatch is reported in `FrameInfo` and does not stop decoding.
 
 ### 4.2 Layer III (11172-3 2.4.1.7, 2.4.2.7, 2.4.3.4, Annex A; 13818-3 2.4.3.2 and the LSF changes)
@@ -165,10 +167,57 @@ Each item names the clause that governs it. Values the tests rely on are given h
     over the last 16 V vectors.
   - Must use a fast DCT-32 (O(n log n)), not the 64×32 matrix.
 
-### 4.3 Layers I and II (11172-3 2.4.1.5–6, 2.4.3.2–3; 13818-3 LSF table): plan 2
-- Bit allocation tables B.2a–d and the 13818-3 LSF table.
-- Scalefactors 2^(1 − i/3), i = 0…62.
-- Grouping for 3, 5 and 9 levels; `scfsi` for Layer II; requantisation as the clauses give.
+### 4.3 Layers I and II (11172-3 2.4.1.5–6, 2.4.2.5–6, 2.4.3.2–3, Annex B; 13818-3 Table B.1): plan 2
+- **Channels and bound:** 2 channels unless mono. In joint stereo, `bound` = 4·(mode_extension + 1)
+  subbands; otherwise 32. Below the bound each channel has its own allocation and samples. From the
+  bound up, one allocation and one sample stream serve both channels, and each channel keeps its own
+  `scfsi` and scalefactors. Dual channel decodes as stereo.
+- **Layer I** (384 samples: 12 per subband):
+  - Order: allocation (4 bits per subband: channel 0, then 1, below the bound; one above), then a
+    6-bit scalefactor index for each allocated subband and channel (subband outer, channel inner),
+    then 12 rounds of one sample per allocated subband (subband outer, channel inner; one shared
+    sample above the bound).
+  - Allocation a = 0: no samples. 1–14: samples of a + 1 bits, L = 2^(a+1) − 1 levels. 15 is
+    forbidden (§7).
+- **Layer II** (1152 samples: 12 granules of 3 per subband):
+  - **Table:** gives the subbands used (`sblimit`), the allocation bits per subband (`nbal`) and the
+    quantiser of each allocation index. MPEG-1 picks by b = bitrate ÷ channels in kbit/s and the
+    sample rate: b < 56: B.2d at 32 kHz, B.2c otherwise; b ≥ 96 and not 48 kHz: B.2b; otherwise B.2a.
+    MPEG-2 and MPEG-2.5: 13818-3 Table B.1. Bitrate and mode combinations that 11172-3 does not
+    allow are decoded by the same rule. The bound is at most `sblimit`.
+  - **Rows** (quantiser levels for allocation index 1, 2, …; index 0 = no samples; `nbal` bits):
+    - A (4): 3 7 15 31 63 127 255 511 1023 2047 4095 8191 16383 32767 65535
+    - B (4): 3 5 7 9 15 31 63 127 255 511 1023 2047 4095 8191 65535
+    - C (3): 3 5 7 9 15 31 65535
+    - D (2): 3 5 65535
+    - E (4): 3 5 9 15 31 63 127 255 511 1023 2047 4095 8191 16383 32767
+    - F (3): 3 5 9 15 31 63 127
+    - G (4): 3 5 7 9 15 31 63 127 255 511 1023 2047 4095 8191 16383
+    - H (2): 3 5 9
+  - **Tables** (rows for subbands 0, 1, …): B.2a (`sblimit` 27): A×3, B×8, C×12, D×4.
+    B.2b (30): A×3, B×8, C×12, D×7. B.2c (8): E×2, F×6. B.2d (12): E×2, F×10.
+    13818-3 B.1 (30): G×4, F×7, H×19.
+  - **Codewords:** 3, 5 and 9 levels are grouped: one codeword of 5, 7 or 10 bits holds three
+    samples, c = v0 + L·v1 + L²·v2, where v0 is the first sample. Every other quantiser has one
+    codeword of log2(L + 1) bits per sample.
+  - **Order:** allocation (`nbal` bits per subband below `sblimit`: channel 0, then 1, below the
+    bound; one above); `scfsi` (2 bits per allocated subband and channel); scalefactor indices
+    (6 bits each). `scfsi` 0 sends three, for parts 0, 1 and 2; 1 sends two, the first for parts 0
+    and 1; 2 sends one for all three parts; 3 sends two, the second for parts 1 and 2. Then come
+    12 granules, each with one codeword set per allocated subband (subband outer, channel inner;
+    once above the bound). Granule g uses the scalefactor of part g ÷ 4.
+- **Requantisation (both layers):** a code (or grouped digit) v of an L-level quantiser gives
+  s'' = (2v − (L − 1)) / L, which equals 11172-3's C·(s''' + D). The sample is
+  s''·2^(1 − i/3) for scalefactor index i = 0…62. Index 63 is not defined (§7). Subbands without
+  allocation, and those at or above `sblimit`, are 0.
+- **Codes the standard leaves unused** decode by the same formula:
+  - the all-ones ungrouped code (v = L, s'' = (L + 1)/L);
+  - grouped codewords c ≥ L³, where v2 = c div L² may exceed L − 1.
+
+  |s''| < 2 in every case.
+- **MPEG-2.5:** Layer I and II frames decode as MPEG-2's (Layer II uses Table B.1).
+- **Synthesis:** the subband samples go straight to §4.2's polyphase synthesis, with no frequency
+  inversion. That is one slot per sample time: 12 slots per Layer I frame, 36 per Layer II frame.
 
 ### 4.4 Output
 - 16-bit signed PCM, interleaved for stereo.
@@ -179,6 +228,8 @@ Each item names the clause that governs it. Values the tests rely on are given h
   combination whose |xr| ≤ 8.
 - **Stereo, alias, IMDCT + window + overlap:** |error| ≤ 16 Q26 units per output sample.
 - **Synthesis:** before rounding, RMS ≤ 0.02 LSB and max ≤ 0.1 LSB against f64 Annex A synthesis.
+- **Layers I and II requantisation:** |error| ≤ 4 Q26 units, for every quantiser, every code it can
+  carry (including the unused codes of §4.3) and every scalefactor index 0–62.
 - **End to end:** T1 and T2.
 
 ## 6. C interface (frame API, compatible with MP3Nav's `mp3nav_frame.h`)
@@ -229,9 +280,19 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
   as if the gap were absent.
 - **Other junk between frames** (any non-zero byte skipped before a frame, including the bytes of a
   frame whose sync or header is damaged): the bit reservoir is dropped, so frames that reference main
-  data from before the junk are starved (`BAD`) instead of decoding misaligned main data. A frame
-  dropped before its main data enters the reservoir (Layers I/II in plan 1) drops it the same way.
-  (Ledger R31, R35.)
+  data from before the junk are starved (`BAD`) instead of decoding misaligned main data. Every
+  Layer I or II frame, decoded or dropped, drops it the same way, because it carries no Layer III
+  main data. (Ledger R31, R35.)
+- **Layers I and II:**
+  - These make the frame `BAD`: a Layer I allocation of 15; a scalefactor index of 63; fields
+    (allocation through the last sample) that need more bits than the frame holds.
+  - `BAD` is decided before any filter state changes. Codes the standard leaves unused are not
+    errors (§4.3).
+  - A decoded Layer I or II frame also clears the Layer III overlap, so a Layer III frame after it
+    starts the hybrid filter bank from silence.
+  - A Layer III frame whose damaged layer bits read I or II is decoded as that layer when its fields
+    pass these checks. The frame API cannot tell it from a real one; plan 3's stream layer checks
+    consecutive headers.
 - **Corpus:** every file in MP3Nav's `tests/fixtures/{malformed,fuzz,cve}` decodes to the end
   under these rules.
 - **Mutation:** deterministic bit-flip mutation of the valid fixtures (fixed seed) never violates
