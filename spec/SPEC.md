@@ -426,7 +426,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - **Byte map from decoded position x:**
       - For a `Xing` tag with TOC, F and B (both non-zero): percent p = x × 100 ÷ (F × spf), with
         TOC[100] taken as 256. The offset is linear interpolation of TOC[⌊p⌋] and TOC[⌊p⌋ + 1] at
-        p's fraction, × B ÷ 256, from the tag frame offset.
+        p's fraction, × (B − tag frame length) ÷ 256, from the first audio frame. The table is read
+        as fractions of the audio bytes, which B includes with the tag frame. On the LAME fixtures
+        this reading lands within ±1 frame; measuring from the tag frame instead runs up to 2.4
+        frames ahead.
         - The table covers x up to F × spf. Past it (a joined stream), the offset is the tag frame
           offset + B + (x − F × spf) × mean bitrate ÷ (8 × rate).
       - Otherwise: offset = first audio frame + x × mean bitrate ÷ (8 × rate).
@@ -442,8 +445,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
   - **Accuracy:**
     - **CBR:** sample-exact. The output after a seek equals the full decode's output from the
       target, bit for bit.
-    - **Otherwise:** an estimate. It is within one frame of the target on the fixtures, but that is
-      not guaranteed.
+    - **Otherwise:** an estimate. With a `Xing` TOC it is within one frame of the target on the
+      fixtures. With the mean-bitrate map it follows how far the local bitrate strays from the mean
+      (3 frames on `valid/m1_vbr5_mono_clicks.mp3`). Neither is
+      guaranteed.
 - **`tell`:** the output position of the next sample `read` returns. It is exact except after a
   non-CBR seek.
 - **Run on stack:**
