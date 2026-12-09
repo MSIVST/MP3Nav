@@ -251,22 +251,39 @@ fn incompatible_frames_are_skipped() {
     assert!(b.pcm[..21 * 1152 * 2] == a.pcm[..21 * 1152 * 2]);
 }
 
-#[test]
-fn false_sync_after_junk_is_rejected() {
+/// Inserts `junk` before frame 10 of the tone file; returns (clean, damaged) runs.
+fn with_junk_before_frame_10(junk: &[u8]) -> (Out, Out) {
     let base = fixture("valid/m1_cbr128_stereo_tone.mp3");
     let (at, _) = frame_offsets(&base)[10];
+    let mut data = base[..at].to_vec();
+    data.extend_from_slice(junk);
+    data.extend_from_slice(&base[at..]);
+    (clean(&base), clean(&data))
+}
+
+#[test]
+fn false_sync_after_junk_is_rejected() {
+    // Non-zero bytes come before the fake header, so it must be confirmed, and is not.
+    let mut junk = vec![0x55; 4];
+    junk.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+    junk.resize(64, 0x55);
+    let (a, b) = with_junk_before_frame_10(&junk);
+    assert_eq!(b.open, Ok(()));
+    assert!(b.skipped <= 2, "skipped {}", b.skipped);
+    // Nothing is decoded from the fake header: only whole real frames are lost.
+    assert_eq!(b.count(), a.count() - b.skipped as usize * 1152);
+    assert!(b.pcm[..10 * 1152 * 2] == a.pcm[..10 * 1152 * 2]);
+}
+
+#[test]
+fn damaged_frame_at_expected_position_is_dropped() {
+    // The fake header starts right after frame 10, so no junk was skipped before it and SPEC
+    // 6.1 does not ask for confirmation: it is decoded and dropped as BAD (1), then the junk
+    // tail drops the reservoir and starves the next real frames.
     let mut junk = vec![0xFF, 0xFB, 0x90, 0x64];
     junk.resize(64, 0x55);
-    let mut data = base[..at].to_vec();
-    data.extend_from_slice(&junk);
-    data.extend_from_slice(&base[at..]);
-    let a = clean(&base);
-    let b = clean(&data);
+    let (a, b) = with_junk_before_frame_10(&junk);
     assert_eq!(b.open, Ok(()));
-    // The fake header directly follows a frame, with no junk skipped before it, so SPEC 6.1
-    // does not ask for its confirmation: it is dropped as a damaged frame (1), and the real
-    // frames that referenced the reservoir the junk dropped are starved (1-2 more). The brief
-    // asked for <= 2; that does not follow from the SPEC (see the task report).
     assert!(b.skipped <= 3, "skipped {}", b.skipped);
     assert_eq!(b.count(), a.count() - b.skipped as usize * 1152);
     assert!(b.pcm[..10 * 1152 * 2] == a.pcm[..10 * 1152 * 2]);
