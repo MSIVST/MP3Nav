@@ -227,6 +227,11 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
 - **Zero bytes between frames** (any number, as broken muxers and stream rips leave them): skipped
   like other junk, and the bit reservoir carries across them. The frames after a gap decode exactly
   as if the gap were absent.
+- **Other junk between frames** (any non-zero byte skipped before a frame, including the bytes of a
+  frame whose sync or header is damaged): the bit reservoir is dropped, so frames that reference main
+  data from before the junk are starved (`BAD`) instead of decoding misaligned main data. A frame
+  dropped before its main data enters the reservoir (Layers I/II in plan 1) drops it the same way.
+  (Ledger R31, R35.)
 - **Corpus:** every file in MP3Nav's `tests/fixtures/{malformed,fuzz,cve}` decodes to the end
   under these rules.
 - **Mutation:** deterministic bit-flip mutation of the valid fixtures (fixed seed) never violates
