@@ -6,6 +6,7 @@ pub mod bits;
 pub mod crc;
 pub mod decoder;
 pub mod header;
+pub mod l12;
 pub mod l3;
 pub mod synth;
 pub mod tables;
