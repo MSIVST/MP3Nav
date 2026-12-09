@@ -181,10 +181,26 @@ pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
 }
 
 /// First offset whose 4 bytes parse as a valid header.
+///
+/// The fields that parse_header rejects most
+/// candidates by are tested inline before it is called: SPEC 7 allows 16 instructions per byte of
+/// junk, and a call per byte costs more (a run of 0xFF bytes passes the sync test).
 pub fn find_frame(data: &[u8]) -> Option<(usize, Header)> {
-    data.windows(4)
-        .enumerate()
-        .find_map(|(i, w)| parse_header([w[0], w[1], w[2], w[3]]).ok().map(|h| (i, h)))
+    data.windows(4).enumerate().find_map(|(i, w)| {
+        if w[0] != 0xFF {
+            return None;
+        }
+        let (b1, b2) = (w[1], w[2]);
+        if matches!(b2 >> 4, 0 | 15)
+            || b1 & 0xE0 != 0xE0
+            || (b1 >> 3) & 3 == 1
+            || (b1 >> 1) & 3 == 0
+            || (b2 >> 2) & 3 == 3
+        {
+            return None;
+        }
+        parse_header([0xFF, b1, b2, w[3]]).ok().map(|h| (i, h))
+    })
 }
 
 /// Layer III CRC check: `None` if the frame is unprotected (or not Layer III, or too short).

@@ -133,7 +133,7 @@ impl Decoder {
         // Non-zero junk (a frame with a damaged header, other data) breaks the main-data stream:
         // drop the reservoir so the frames that reference what came before it are starved, not
         // misaligned. Zero bytes keep it (SPEC 7, ledger R35).
-        if input.iter().take(skipped).any(|&b| b != 0) {
+        if input.get(..skipped).is_some_and(|junk| junk.iter().any(|&b| b != 0)) {
             self.reservoir.reset();
         }
         let Some((at, h)) = found else {

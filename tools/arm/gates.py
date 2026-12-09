@@ -62,6 +62,13 @@ and TB the same with mp3nav_rs_${V}_stream_thumb:
   Q="$F/valid/m1_cbr128_stereo_tone.mp3 $F/valid/m2_cbr64_22k_mono_sweep.mp3"
   $TB target/arm/r_${V}_stream_thumb.json --stream --seek 5000,20000 $Q
   $TB target/arm/r_${V}_stream_thumb_onstack.json --stream --seek 5000,20000 --onstack $Q
+Slope gate (SPEC 7: 2,000,000 + 16 instr per byte of junk, however long the run): the long-junk inputs of
+tools/arm/make_junk.py (J), each 20,000 B of music, >= 512 KiB of one kind of junk and 20,000 B of music:
+  python -P tools/arm/make_junk.py target/arm/junk
+  python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V target/arm/r_${V}_junk.json J/*.mp3
+  $SB target/arm/r_${V}_stream_junk.json --stream J/*.mp3
+  junk     every call of the frame API and the stream API <= 2,000,000 * (1 + frames skipped) + 16 * file
+           bytes, on all 3 inputs (each >= 512 KiB); reported: the worst instr per byte of each API
 Stream gates, per variant:
   PCM      the ARM stream's PCM, open and end results, format, duration and skipped count equal those
            of the host `stream_dump` on every file of every run above except --check (truncated
@@ -323,6 +330,28 @@ def worst(pairs, kind, damaged):
     return best, over
 
 
+def junk_gates(g, out, v, names, min_len=512 * 1024):
+    """The slope gate (module docstring): `names` are make_junk.py's inputs; frame API and stream API."""
+    for api, fname in (('frame', f'r_{v.removeprefix("mp3nav_rs_")}_junk.json'),
+                       ('stream', f'r_{v.removeprefix("mp3nav_rs_")}_stream_junk.json')):
+        files = load(g, out / fname)
+        bad, worst = [], (0.0, '', 0)
+        for n in names:
+            r = files.get(n)
+            if api == 'frame':
+                ok = isinstance(r, dict) and r.get('rc') == 0 and 'max_call_instr' in r   # an FFmpeg mismatch ('error') is noted, not gated
+                calls = [(r['max_call_instr'], WORK_BASE + WORK_PER_BYTE * r['file_len'])] if ok else []
+            else:
+                ok = run_ok(r)
+                calls = [(i, lim) for k, i, lim in call_limits(r, True)] if ok else []
+            if not ok or r['file_len'] < min_len or any(i > lim for i, lim in calls):
+                bad.append(n)
+            if ok:
+                worst = max(worst, (max((i for i, _ in calls), default=0) / r['file_len'], n, r['file_len']))
+        g.gate(f'junk {v} {api} (instr/B)', f'{worst[0]:.1f}', f'<= 16 + 2M', names and not bad,
+               f'worst {worst[1]}, {worst[2]} B; {len(names) - len(bad)}/{len(names)} inputs' + (f'; failed {bad}' if bad else ''))
+
+
 def stream_gates(g, out, v, manifest, spec, paths, host, empty):
     """The stream gates of variant `v` (mp3nav_rs_V). `spec`: (suffix, names, onstack, full, seeks, check)
     per run file r_V_<suffix>.json; `paths`: name -> fixture path; `empty`: corpus directories without a
@@ -528,6 +557,11 @@ def main():
         host = Host(stream_checks.build(), tmp)
         for v in RUNS:
             stream_gates(g, out, v, manifest, spec, by_name, host, empty)
+    make_junk = module(HERE / 'make_junk.py')
+    junk_names = list(make_junk.build()) or []
+    g.gate('junk inputs found', len(junk_names), '3', len(junk_names) == len(make_junk.NAMES))
+    for v in RUNS:
+        junk_gates(g, out, v, junk_names or list(make_junk.NAMES))
     notes = [f'{", ".join(g.skipped)} skipped: MP3NAV_MUSIC unset'] if g.skipped else []
     if tc is None:
         notes.append('toolchain not recorded')
