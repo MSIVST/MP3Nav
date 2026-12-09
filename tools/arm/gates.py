@@ -30,7 +30,8 @@ Gates (plan 1 interim values of SPEC 1):
   Thumb    the PCM of <variant>_thumb (bench_main.c and the adapter built -mthumb) equals the
            ARM harness's on the 2 check files
 Each gate counts its files or runs as n/N. N comes from the fixtures found (MP3NAV_FIXTURES, see
-tools/precision.py), and a gate with N = 0 fails, so an empty or missing corpus cannot pass.
+tools/precision.py), and a gate with N = 0 fails, so an empty or missing corpus cannot pass; SPEC 7
+also fails when any one of malformed/, fuzz/ and cve/ is empty or missing.
 Prints the toolchain that build_arm.py recorded, each gate with its value, then ARM GATES PASS or
 ARM GATES FAIL; the verdict line names skipped gates and numbers from a nightly other than the
 pinned one (build_arm.py --any-nightly), which are not from the published toolchain.
@@ -135,9 +136,10 @@ def check_runs(g, v, files):
         g.gate(f'check {v} unaligned', len(r['unaligned']), '0', not r['unaligned'], f'{n} {r["unaligned"][:3]}')
 
 
-def bounded_work(g, v, files, names):
+def bounded_work(g, v, files, names, empty):
     # A damaged file's run counts when it completed; a mismatch against the FFmpeg reference
-    # ('error' next to the run's fields, e.g. a Layer II file plan 1 drops) is only noted.
+    # ('error' next to the run's fields, e.g. a Layer II file plan 1 drops) is only noted. `empty`:
+    # the corpus directories without a file, each of which fails the gate.
     bad = [n for n in names if n not in files or 'skipped' in files[n] or files[n].get('rc') != 0
            or 'max_call_instr' not in files[n]]
     mismatch = [n for n in names if n not in bad and 'error' in files[n]]
@@ -147,8 +149,10 @@ def bounded_work(g, v, files, names):
     worst = max(ok, key=lambda n: files[n]['max_call_instr'] / (WORK_BASE + WORK_PER_BYTE * files[n]['file_len']),
                 default=None)
     note = f'worst {worst}: {files[worst]["max_call_instr"]} instr, {files[worst]["file_len"]} B' if worst else ''
-    g.gate(f'SPEC 7 {v} bounded work', f'{len(ok) - len(over)}/{len(names)}', 'all', names and not bad and not over,
+    g.gate(f'SPEC 7 {v} bounded work', f'{len(ok) - len(over)}/{len(names)}', 'all',
+           names and not bad and not over and not empty,
            note + (f'; failed {bad + over}' if bad or over else '')
+           + (f'; no files in {", ".join(f"{d}/" for d in empty)}' if empty else '')
            + (f'; {len(mismatch)} without PCM comparable to FFmpeg' if mismatch else ''))
 
 
@@ -161,7 +165,9 @@ def main():
     run_bench = module(HERE / 'run_bench.py')
     manifest = json.loads((out / 'manifest.json').read_text())
     valid = precision.files()
-    damaged = sorted(p for d in ('malformed', 'fuzz', 'cve') for p in (precision.FIXTURES / d).glob('*.mp3'))
+    corpus = {d: sorted((precision.FIXTURES / d).glob('*.mp3')) for d in ('malformed', 'fuzz', 'cve')}
+    damaged = sorted(p for ps in corpus.values() for p in ps)
+    empty = [d for d, ps in corpus.items() if not ps]
     g = Gates('--require-music' in sys.argv)
     tc = manifest.get('toolchain')
     print(f'toolchain: {tc["rustc"][0]} (commit-date {tc["nightly"]}, pinned {tc["pinned_nightly"]}); {tc["gcc"]}'
@@ -172,7 +178,7 @@ def main():
         speed_and_precision(g, v, files, [p.name for p in valid])
         runs = [files, load(g, out / check_json), load(g, out / damaged_json)]
         check_runs(g, v, runs[1])
-        bounded_work(g, v, runs[2], [p.name for p in damaged])
+        bounded_work(g, v, runs[2], [p.name for p in damaged], empty)
         rs = [r for f in runs for r in f.values()]
         hs = [r for r in rs if 'heap' in r and 'stack' in r]
         heap, stack = (max(r['heap'] for r in hs), max(r['stack'] for r in hs)) if hs else ('none', 'none')
