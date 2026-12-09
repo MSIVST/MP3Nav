@@ -394,6 +394,8 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      - The stream is then put back at the first audio frame.
 - **Read:**
   - Frames are decoded in order, by the §4 frame decoder, from the window.
+  - `capacity` counts samples per channel: `pcm` holds `capacity` × channels interleaved shorts,
+    and `read` returns samples per channel (> 0), 0 at the end, or a negative result.
   - Each `read` returns samples of at most one frame, up to `capacity`. The rest of a frame comes
     out in the next calls. A call may decode or drop several frames before it has samples to return.
   - **Skipped and counted in `skipped_frames`:**
