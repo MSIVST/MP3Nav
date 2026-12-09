@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use mp3nav_core::decoder::{DecodeError, Decoder, FrameInfo};
-use mp3nav_core::header::{Header, Version};
+use mp3nav_core::header::{Header, Version, find_frame, parse_header};
 
 const TONE: &str = "m1_cbr128_stereo_tone.mp3";
 
@@ -137,6 +137,151 @@ fn check_recovery(name: &str, data: &[u8], dec: &mut Decoder, from: usize) -> us
         }
     }
     starved.len()
+}
+
+/// Header damage of SPEC 7 "Other junk between frames" (ledger R31, R35).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Damage {
+    /// Layer bits set to Layer II or I: the frame is dropped before its main data enters the
+    /// reservoir.
+    LayerII,
+    LayerI,
+    /// First header byte zeroed: the frame's bytes are skipped as junk.
+    SyncByte,
+    /// Bitrate index lowered by one: the frame decodes with a valid but wrong (shorter) length,
+    /// and the next call skips the rest of the real frame as junk.
+    ShorterFrame,
+}
+
+/// Damages frame `k` of `clean` and decodes the whole stream call by call, advancing by `used`.
+/// The reservoir must be dropped by the time the first clean frame after the damage (j0) is
+/// decoded, so from j0 on exactly the frames the starvation model counted from j0 predicts are
+/// `Bad`, every other frame is `Ok`, and the PCM equals the clean decode's from the third decoded
+/// granule (as in `check_recovery`): no frame decodes misaligned main data. The damaged frame
+/// itself is `Bad` for Layers I/II; with a shorter length it may decode (undetectable). Returns
+/// the number of `Bad` frames from j0 on.
+fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
+    let offs = frame_offsets(clean);
+    let want = frame_pcm(clean);
+    let (at, h) = offs[k];
+    let mut data = clean.to_vec();
+    match damage {
+        Damage::LayerII => data[at + 1] = data[at + 1] & !0x06 | 0x04,
+        Damage::LayerI => data[at + 1] |= 0x06,
+        Damage::SyncByte => data[at] = 0,
+        Damage::ShorterFrame => {
+            data[at + 2] -= 0x10;
+            let short = parse_header(data[at..at + 4].try_into().unwrap()).unwrap().frame_len;
+            assert!(short < h.frame_len, "{name} frame {k}");
+            // A gap of zero bytes keeps the reservoir (SPEC 7), so the rest must not be all zero.
+            assert!(data[at + short..at + h.frame_len].iter().any(|&b| b != 0), "{name} frame {k}");
+        }
+    }
+    let mut dec = boxed();
+    let mut pcm = [0i16; 2 * 1152];
+    let (mut pos, mut granules, mut bad, mut ok) = (0, 0, 0, 0);
+    let mut model: Option<(usize, Vec<usize>)> = None;
+    while let Some((off, _)) = find_frame(&data[pos..]) {
+        let d = dec.decode_frame(&data[pos..], &mut pcm);
+        if d.result == Err(DecodeError::Truncated) {
+            break;
+        }
+        let found = pos + off;
+        pos += d.used;
+        if found < at {
+            continue;
+        }
+        if found == at {
+            assert_ne!(damage, Damage::SyncByte, "{name}");
+            if damage != Damage::ShorterFrame {
+                assert_eq!(d.result, Err(DecodeError::Bad), "{name} {damage:?}: the damaged frame");
+            }
+            continue;
+        }
+        let j = offs.iter().position(|&(o, _)| o == found);
+        let j = j.unwrap_or_else(|| panic!("{name} {damage:?}: a frame at {found}, not a clean one"));
+        let (j0, starved) = model.get_or_insert_with(|| (j, starved_from(clean, &offs, j)));
+        let what = format!("{name} {damage:?} at frame {k}: frame {j} (first after the damage {j0})");
+        match d.result {
+            Err(e) => {
+                assert_eq!(e, DecodeError::Bad, "{what}");
+                assert!(starved.contains(&j), "{what}: Bad but not starved");
+                bad += 1;
+            }
+            Ok((n, info)) => {
+                assert!(!starved.contains(&j), "{what}: starved but Ok (misaligned main data)");
+                if granules >= 2 {
+                    let got = &pcm[..n * info.channels as usize];
+                    assert!(got == &want[j][..], "{what}: PCM differs from clean");
+                    ok += 1;
+                }
+                granules += n / 576;
+            }
+        }
+    }
+    // The damage must matter (some frames after it reference the lost main data), and the
+    // stream must recover.
+    assert!(bad > 0 && ok >= 10, "{name} {damage:?} at frame {k}: {bad} Bad, {ok} exact");
+    bad
+}
+
+/// SPEC 7 "Other junk between frames": a damaged header (Layer I/II bits, a broken sync byte, a
+/// bitrate index giving a shorter frame) drops the reservoir, so the frames that reference the
+/// lost main data are `Bad`, never misaligned `Ok` audio, and the output is exact again after
+/// recovery (ledger R31, R35).
+#[test]
+fn damaged_header_drops_the_reservoir() {
+    let damages = [Damage::LayerII, Damage::LayerI, Damage::SyncByte, Damage::ShorterFrame];
+    for name in ["m1_vbr2_joint_noise.mp3", "m1_vbr5_mono_clicks.mp3", TONE] {
+        let clean = fixture(name);
+        let offs = frame_offsets(&clean);
+        for damage in damages {
+            // From frame 20 on; a shorter frame needs a bitrate index above 1.
+            let k = (20..offs.len())
+                .find(|&k| damage != Damage::ShorterFrame || clean[offs[k].0 + 2] >> 4 > 1)
+                .unwrap();
+            let bad = check_damage(name, &clean, k, damage);
+            println!("{name}: {damage:?} at frame {k}: {bad} Bad after it");
+        }
+    }
+}
+
+/// SPEC 7: a call that skips non-zero junk drops the reservoir also when it returns `Truncated`
+/// (no sync in the input, or junk before a frame that does not fit); zero bytes keep it. The
+/// junk comes between frames k - 1 and k; then frames k.. are decoded.
+#[test]
+fn truncated_call_over_junk_drops_the_reservoir() {
+    let clean = fixture(TONE);
+    let offs = frame_offsets(&clean);
+    let want = frame_pcm(&clean);
+    let k = 20;
+    let (at, h) = offs[k];
+    let mut pcm = [0i16; 2 * 1152];
+    for fill in [0x55u8, 0] {
+        // No sync: all but the last 3 bytes are skipped.
+        let no_sync = vec![fill; 64];
+        // Junk, then frame k cut short.
+        let mut partial = vec![fill; 40];
+        partial.extend_from_slice(&clean[at..at + h.frame_len / 2]);
+        for (junk, used) in [(&no_sync, 61), (&partial, 40)] {
+            let mut dec = boxed();
+            for &(o, _) in &offs[..k] {
+                dec.decode_frame(&clean[o..], &mut pcm);
+            }
+            let d = dec.decode_frame(junk, &mut pcm);
+            assert_eq!((d.used, d.result), (used, Err(DecodeError::Truncated)), "fill {fill:#x}");
+            if fill != 0 {
+                let bad = check_recovery(TONE, &clean, &mut dec, k);
+                assert!(bad > 0, "fill {fill:#x}, used {used}: the reservoir was kept");
+            } else {
+                // Zero bytes: the reservoir and the filter state carry on, every frame is exact.
+                for (i, &(o, _)) in offs.iter().enumerate().skip(k) {
+                    let (n, _) = dec.decode_frame(&clean[o..], &mut pcm).result.expect("zero gap");
+                    assert!(pcm[..2 * n] == want[i][..], "zero gap, used {used}: frame {i}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

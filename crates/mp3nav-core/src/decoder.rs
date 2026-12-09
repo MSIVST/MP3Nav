@@ -5,12 +5,15 @@
 //! requantisation, then stereo processing of the pair, then per channel the hybrid filter bank
 //! and the polyphase synthesis into interleaved PCM.
 //!
-//! Damaged input (SPEC 7): every frame whose header and length are valid enters the reservoir,
-//! even when it is dropped, so that the frames after it find their main data. A frame is `Bad`
-//! when its side information is invalid, when it references more reservoir than is held
+//! Damaged input (SPEC 7): every Layer III frame whose header and length are valid enters the
+//! reservoir, even when it is dropped, so that the frames after it find their main data. A frame
+//! is `Bad` when its side information is invalid, when it references more reservoir than is held
 //! (starved), or when its `part2_3_length`s run past the main data held; filter state is then
-//! untouched. Scalefactor reads stop at `part2_3_length` (bits past it read as 0), and so does
-//! Huffman decoding.
+//! untouched. The reservoir is dropped when a call skips a non-zero byte before its frame, and
+//! when a frame is dropped before its main data enters it (Layers I and II until plan 2), so
+//! that later frames referencing the lost bytes are starved rather than misaligned (ledger R31,
+//! R35); zero bytes between frames keep it. Scalefactor reads stop at `part2_3_length` (bits past
+//! it read as 0), and so does Huffman decoding.
 use crate::bits::BitReader;
 use crate::header::{self, Header, Layer, Mode, Version};
 use crate::l3::reservoir::Reservoir;
@@ -106,9 +109,18 @@ impl Decoder {
     /// Decodes the first frame at or after `input[0]`, skipping the junk before it, into
     /// interleaved `pcm` (SPEC 6).
     pub fn decode_frame(&mut self, input: &[u8], pcm: &mut [i16]) -> Decode {
-        let Some((at, h)) = header::find_frame(input) else {
-            // The last 3 bytes may start a header.
-            return Decode { used: input.len().saturating_sub(3), result: Err(DecodeError::Truncated) };
+        let found = header::find_frame(input);
+        // Bytes skipped: those before the frame, or with no sync all but the last 3 (which may
+        // start a header).
+        let skipped = found.map_or(input.len().saturating_sub(3), |(at, _)| at);
+        // Non-zero junk (a frame with a damaged header, other data) breaks the main-data stream:
+        // drop the reservoir so the frames that reference what came before it are starved, not
+        // misaligned. Zero bytes keep it (SPEC 7, ledger R35).
+        if input.iter().take(skipped).any(|&b| b != 0) {
+            self.reservoir.reset();
+        }
+        let Some((at, h)) = found else {
+            return Decode { used: skipped, result: Err(DecodeError::Truncated) };
         };
         let Some(frame) = input.get(at..at + h.frame_len) else {
             return Decode { used: at, result: Err(DecodeError::Truncated) };
@@ -122,12 +134,15 @@ impl Decoder {
         h: &Header,
         pcm: &mut [i16],
     ) -> Result<(usize, FrameInfo), DecodeError> {
-        if h.layer != Layer::III {
-            return Err(DecodeError::Bad);
-        }
         let side_at = if h.protected { 6 } else { 4 };
         let main_at = side_at + h.side_info_len();
-        let (Some(side), Some(main)) = (frame.get(side_at..main_at), frame.get(main_at..)) else {
+        let (Layer::III, Some(side), Some(main)) =
+            (h.layer, frame.get(side_at..main_at), frame.get(main_at..))
+        else {
+            // Dropped before its main data enters the reservoir (Layers I and II until plan 2):
+            // drop the reservoir too, so the frames after it are starved, not misaligned
+            // (SPEC 7, ledger R31).
+            self.reservoir.reset();
             return Err(DecodeError::Bad);
         };
         let si = sideinfo::parse(side, h);
@@ -183,6 +198,7 @@ impl Decoder {
             let chans = xr.iter_mut().zip(gcs).zip(overlap.iter_mut()).zip(synth.iter_mut());
             for (ch, (((xr_ch, gc), ov), syn)) in chans.enumerate().take(nch) {
                 let (slots, _) = work.as_chunks_mut::<32>();
+                // Never fails: `work` is an [i32; 576], always 18 chunks of 32.
                 let Ok(out) = <&mut [[i32; 32]; 18]>::try_from(slots) else {
                     return Err(DecodeError::Bad);
                 };
