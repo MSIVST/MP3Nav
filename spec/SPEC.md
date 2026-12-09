@@ -1,9 +1,10 @@
 # MP3Nav-RS specification
 
-Version 0.3, 2026-12-08. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+Version 0.4, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
 plan 2 in progress.
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
+0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -208,8 +209,10 @@ Each item names the clause that governs it. Values the tests rely on are given h
     once above the bound). Granule g uses the scalefactor of part g ÷ 4.
 - **Requantisation (both layers):** a code (or grouped digit) v of an L-level quantiser gives
   s'' = (2v − (L − 1)) / L, which equals 11172-3's C·(s''' + D). The sample is
-  s''·2^(1 − i/3) for scalefactor index i = 0…62. Index 63 is not defined (§7). Subbands without
-  allocation, and those at or above `sblimit`, are 0.
+  s''·2^(1 − i/3) for scalefactor index i = 0…63. 11172-3's table lists 0–62 only. Index 63 (2^−20)
+  decodes by the same formula, because real encoders (libtwolame) send it in silent subbands and
+  FFmpeg decodes it so (plan-2 ledger R9). Subbands without allocation, and those at or above
+  `sblimit`, are 0.
 - **Codes the standard leaves unused** decode by the same formula:
   - the all-ones ungrouped code (v = L, s'' = (L + 1)/L);
   - grouped codewords c ≥ L³, where v2 = c div L² may exceed L − 1.
@@ -229,7 +232,7 @@ Each item names the clause that governs it. Values the tests rely on are given h
 - **Stereo, alias, IMDCT + window + overlap:** |error| ≤ 16 Q26 units per output sample.
 - **Synthesis:** before rounding, RMS ≤ 0.02 LSB and max ≤ 0.1 LSB against f64 Annex A synthesis.
 - **Layers I and II requantisation:** |error| ≤ 4 Q26 units, for every quantiser, every code it can
-  carry (including the unused codes of §4.3) and every scalefactor index 0–62.
+  carry (including the unused codes of §4.3) and every scalefactor index 0–63.
 - **End to end:** T1 and T2.
 
 ## 6. C interface (frame API, compatible with MP3Nav's `mp3nav_frame.h`)
@@ -284,8 +287,8 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
   Layer I or II frame, decoded or dropped, drops it the same way, because it carries no Layer III
   main data. (Ledger R31, R35.)
 - **Layers I and II:**
-  - These make the frame `BAD`: a Layer I allocation of 15; a scalefactor index of 63; fields
-    (allocation through the last sample) that need more bits than the frame holds.
+  - These make the frame `BAD`: a Layer I allocation of 15; fields (allocation through the last
+    sample) that need more bits than the frame holds. Scalefactor index 63 is not an error (§4.3).
   - `BAD` is decided before any filter state changes. Codes the standard leaves unused are not
     errors (§4.3).
   - A decoded Layer I or II frame also clears the Layer III overlap, so a Layer III frame after it
