@@ -14,6 +14,8 @@ use core::{ptr, slice};
 
 use mp3nav_core::decoder::{DecodeError, Decoder};
 
+pub mod stream;
+
 pub const MP3NAV_FRAME_TRUNCATED: c_int = -1;
 pub const MP3NAV_FRAME_BAD: c_int = -2;
 pub const MP3NAV_FRAME_SMALLBUF: c_int = -3;
@@ -137,6 +139,53 @@ pub unsafe extern "C" fn mp3nav_frame_decode(
         Err(DecodeError::Bad) => MP3NAV_FRAME_BAD,
         Err(DecodeError::SmallBuffer) => MP3NAV_FRAME_SMALLBUF,
     }
+}
+
+/// The arguments of `mp3nav_frame_decode`, and its result.
+#[repr(C)]
+struct DecodeJob {
+    d: *mut Decoder,
+    input: *const u8,
+    avail: usize,
+    used: *mut usize,
+    pcm: *mut i16,
+    capacity: usize,
+    info: *mut mp3nav_frame_info,
+    result: c_int,
+}
+
+unsafe extern "C" fn run_decode(arg: *mut c_void) {
+    // SAFETY: `arg` is the `DecodeJob` of `mp3nav_frame_decode_onstack`; its pointers are the
+    // caller's, with `mp3nav_frame_decode`'s contract.
+    unsafe {
+        let j = &mut *arg.cast::<DecodeJob>();
+        j.result = mp3nav_frame_decode(j.d, j.input, j.avail, j.used, j.pcm, j.capacity, j.info);
+    }
+}
+
+/// `mp3nav_frame_decode`, run by `ros` on the given stack (SPEC 6.1); `ARG` for a null `ros`.
+///
+/// # Safety
+/// As `mp3nav_frame_decode`; `ros` is null or a runner that calls the job once on `stack`, which
+/// holds `stack_words` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp3nav_frame_decode_onstack(
+    ros: Option<stream::RosFn>,
+    stack: *mut c_void,
+    stack_words: c_ulong,
+    d: *mut Decoder,
+    input: *const u8,
+    avail: usize,
+    used: *mut usize,
+    pcm: *mut i16,
+    capacity: usize,
+    info: *mut mp3nav_frame_info,
+) -> c_int {
+    let Some(ros) = ros else { return MP3NAV_FRAME_ARG };
+    let mut job = DecodeJob { d, input, avail, used, pcm, capacity, info, result: MP3NAV_FRAME_ARG };
+    // SAFETY: `run_decode` takes a `DecodeJob`, which lives through the call.
+    unsafe { ros(run_decode, ptr::addr_of_mut!(job).cast(), stack, stack_words) };
+    job.result
 }
 
 #[cfg(not(test))]

@@ -7,6 +7,7 @@
 #define MP3NAV_RS_FRAME_H
 
 #include <stddef.h>
+#include "mp3nav_rs_onstack.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,11 @@ mp3nav_frame_dec *mp3nav_frame_init(void *mem, size_t memsize);   /* 0 if mem nu
 void mp3nav_frame_reset(mp3nav_frame_dec *d);                     /* drop reservoir and filter state */
 int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t avail, size_t *used,
                         short *pcm, size_t capacity, mp3nav_frame_info *info);
+/* mp3nav_frame_decode, run by ros on the given stack (see mp3nav_rs_onstack.h); ARG for a null ros. */
+int mp3nav_frame_decode_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long stack_words,
+                                mp3nav_frame_dec *d, const unsigned char *in, size_t avail,
+                                size_t *used, short *pcm, size_t capacity,
+                                mp3nav_frame_info *info);
 
 #ifdef __cplusplus
 }
