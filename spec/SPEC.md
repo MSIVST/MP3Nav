@@ -470,12 +470,19 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
 - **Limits:**
   - T7 applies to every stream call (open, read, seek).
   - §7's bounded work applies per call: at most 2,000,000 instructions per frame decoded, dropped or
-    scanned, plus 16 per byte skipped or read.
+    scanned, plus 16 per byte skipped or read, plus 1,024 per rejected header candidate. A rejected
+    header candidate is a position where a valid header parses but the stream does not accept the
+    frame there (not confirmed, or cut off).
+    - The candidate term only matters for junk dense in valid headers, which only crafted input
+      has: random bytes hold about one valid header per 2,900 bytes.
+    - Measured on 2 MiB of such junk: about 500 instructions per rejected candidate through the
+      stream, and 53–67 through the frame API, whose calls return at each candidate. Plan 5
+      targets the stream's cost.
 ## 7. Damaged input
 - **Any byte sequence:**
   - No panic (proven by the link) and no out-of-bounds access (safe Rust).
   - Each call decodes at most one frame and ends within 2,000,000 ARM instructions plus 16 per byte
-    of junk skipped.
+    of junk skipped (the stream adds 1,024 per rejected header candidate, §6.1 Limits).
 - **Header:** reserved fields, bitrate index 15, free format → skipped, as junk or `BAD`.
 - **Layer III:**
   - `big_values` > 288 → `BAD`.
