@@ -437,10 +437,14 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - **Pre-roll:** start at the first confirmed frame at or after map(max(0, t − 10 × spf)). Take its
       decoded index k (below), reset the frame decoder, and set the position to k × spf. Then decode
       and discard frames until the position reaches t. `read` continues from there.
+      - The search confirms that frame as after junk, and it has no byte limit: zero bytes and junk
+        are skipped at §7's per-byte cost.
     - **Landing index k:**
       - CBR: k = round((frame offset − first audio frame offset) ÷ A), where A = spf × bitrate ÷
         (8 × rate) is the exact mean frame length.
       - Otherwise k = round(inverse map(frame offset) ÷ spf).
+      - Either way k is at least ⌊t ÷ spf⌋ − 20, so a seek decodes or drops at most 21 frames.
+        Without that floor, a TOC that is not monotone can put k far below t.
     - `tell` after the seek is max(sample, position − (D + 529 if present)).
   - **Accuracy:**
     - **CBR:** sample-exact. The output after a seek equals the full decode's output from the
@@ -449,6 +453,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
       fixtures. With the mean-bitrate map it follows how far the local bitrate strays from the mean
       (3 frames on `valid/m1_vbr5_mono_clicks.mp3`). Neither is
       guaranteed.
+    - **The end bound after a non-CBR seek** applies at the estimated position.
+      - A landing m frames late outputs min(m × spf, P − 529) samples of the encoder's padding past
+        the music.
+      - A landing m frames early ends m × spf samples before the music does.
 - **`tell`:** the output position of the next sample `read` returns. It is exact except after a
   non-CBR seek.
 - **Run on stack:**
