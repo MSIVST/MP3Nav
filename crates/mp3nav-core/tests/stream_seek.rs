@@ -131,26 +131,27 @@ fn cbr_seeks_are_sample_exact() {
     }
 }
 
-/// The first 2,048 samples after `seek(t)` must equal `full[t + m * spf..]` for some `m` within
-/// `-max..=max`; returns that `m` (the one nearest 0), or `None`. `tell()` must be `t` right after
-/// the seek.
+/// After `seek(t)` and a read to the end, the output must equal `full[t + m * spf..]` over their
+/// whole overlap for exactly one `m` within `-max..=max`, and the overlap must be at least 2,048
+/// samples; returns that `m`, or `None`. `tell()` must be `t` right after the seek.
 fn landing(data: &[u8], f: &Out, t: u64, max: i64, name: &str) -> Option<i64> {
     let spf = first_frame(data).0 as i64;
     let ch = f.channels as usize;
     let mut o = Open::new(data, 8192, false);
     assert_eq!(o.seek(t), Ok(()), "{name} seek {t}");
     assert_eq!(o.s.tell(), t, "{name} tell after seek {t}");
-    let got = o.read_to_end(Some(2048));
-    assert_eq!(got.len(), 2048 * ch, "{name}: short read after seek {t}");
-    let mut order: Vec<i64> = (-max..=max).collect();
-    order.sort_by_key(|m| m.abs());
-    for m in order {
+    let got = o.read_to_end(None);
+    let mut found = Vec::new();
+    for m in -max..=max {
         let Ok(at) = usize::try_from(t as i64 + m * spf) else { continue };
-        if f.pcm.get(at * ch..at * ch + got.len()) == Some(&got[..]) {
-            return Some(m);
+        let Some(rest) = f.pcm.get(at * ch..) else { continue };
+        let n = rest.len().min(got.len());
+        if n >= 2048 * ch && rest[..n] == got[..n] {
+            found.push(m);
         }
     }
-    None
+    assert!(found.len() <= 1, "{name}: seek {t} matches several offsets {found:?}");
+    found.first().copied()
 }
 
 fn landings(stems: &[&str], max: i64) {
