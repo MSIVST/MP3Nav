@@ -424,10 +424,13 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
   - **Otherwise:**
     - The decoded target is t = sample + (D + 529 if the extension is present).
     - **Byte map from decoded position x:**
-      - For a `Xing` tag with TOC, F and B: percent p = x × 100 ÷ (F × spf), with TOC[100] taken as
-        256. The offset is linear interpolation of TOC[⌊p⌋] and TOC[⌊p⌋ + 1] at p's fraction,
-        × B ÷ 256, from the tag frame offset.
+      - For a `Xing` tag with TOC, F and B (both non-zero): percent p = x × 100 ÷ (F × spf), with
+        TOC[100] taken as 256. The offset is linear interpolation of TOC[⌊p⌋] and TOC[⌊p⌋ + 1] at
+        p's fraction, × B ÷ 256, from the tag frame offset.
+        - The table covers x up to F × spf. Past it (a joined stream), the offset is the tag frame
+          offset + B + (x − F × spf) × mean bitrate ÷ (8 × rate).
       - Otherwise: offset = first audio frame + x × mean bitrate ÷ (8 × rate).
+      - Every offset is clamped to the audio range.
     - **Pre-roll:** start at the first confirmed frame at or after map(max(0, t − 10 × spf)). Take its
       decoded index k (below), reset the frame decoder, and set the position to k × spf. Then decode
       and discard frames until the position reaches t. `read` continues from there.
