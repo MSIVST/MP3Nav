@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 use std::path::PathBuf;
 
+pub mod l12gen;
+
 pub fn fixtures() -> PathBuf {
     match std::env::var_os("MP3NAV_FIXTURES") {
         Some(p) => PathBuf::from(p),
@@ -17,6 +19,20 @@ pub fn layer3_valid() -> Vec<PathBuf> {
             let n = p.file_name().unwrap().to_string_lossy();
             n.ends_with(".mp3")
                 && (n.starts_with("m1_") || n.starts_with("m2_") || n.starts_with("m25_"))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Layer II valid fixtures: valid/l2_*.mp3, sorted.
+pub fn layer2_valid() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(fixtures().join("valid"))
+        .expect("fixtures/valid readable")
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.starts_with("l2_") && n.ends_with(".mp3")
         })
         .collect();
     v.sort();
