@@ -11,13 +11,12 @@ use crate::bits::BitReader;
 use crate::crc::crc16_bits;
 use crate::header::{Header, Layer, Mode};
 
-/// Why a frame is dropped (SPEC 7).
+/// Why a frame is dropped (SPEC 7). A scalefactor index of 63 is not an error: it decodes by the
+/// formula (SPEC 4.3, ledger R9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
     /// A Layer I allocation of 15.
     Layer1Alloc15,
-    /// A scalefactor index of 63.
-    ScalefactorIndex63,
     /// The fields, allocation through the last sample, need more bits than the frame holds (also
     /// returned for a Layer III header, which this module does not parse).
     TooFewBits,
@@ -82,15 +81,6 @@ fn quant_of(h: &Header, a: u32, sb: usize) -> Option<Quant> {
     }
 }
 
-fn read_scf(rd: &mut BitReader) -> Result<u32, Invalid> {
-    let s = rd.read(6);
-    if s == 63 {
-        Err(Invalid::ScalefactorIndex63)
-    } else {
-        Ok(s)
-    }
-}
-
 /// Parses the fields before the samples of the whole `frame` (header included) into `side`.
 /// `side` is cleared first. Any `frame` length is accepted: bits past the end read as 0 and make
 /// the frame `TooFewBits` unless the fields still fit.
@@ -145,24 +135,24 @@ pub fn parse(frame: &[u8], h: &Header, side: &mut Side) -> Result<Parsed, Invali
                 continue;
             }
             if l1 {
-                let s = read_scf(&mut rd)?;
+                let s = rd.read(6);
                 side.set_scf(ch, sb, 0, s);
                 continue;
             }
             let (p0, p1, p2) = match scfsi[ch & 1][sb & 31] {
-                0 => (read_scf(&mut rd)?, read_scf(&mut rd)?, read_scf(&mut rd)?),
+                0 => (rd.read(6), rd.read(6), rd.read(6)),
                 1 => {
-                    let x = read_scf(&mut rd)?;
-                    (x, x, read_scf(&mut rd)?)
+                    let x = rd.read(6);
+                    (x, x, rd.read(6))
                 }
                 2 => {
-                    let x = read_scf(&mut rd)?;
+                    let x = rd.read(6);
                     (x, x, x)
                 }
                 _ => {
                     // scfsi 3: the second value serves parts 1 and 2.
-                    let x = read_scf(&mut rd)?;
-                    let y = read_scf(&mut rd)?;
+                    let x = rd.read(6);
+                    let y = rd.read(6);
                     (x, y, y)
                 }
             };

@@ -148,9 +148,18 @@ fn layer1_alloc_15_is_invalid() {
     assert_eq!(parse_err(&bytes, &h), Err(Invalid::Layer1Alloc15));
 }
 
+/// SPEC 4.3 (ledger R9): scalefactor index 63, which 11172-3's table omits, is not an error: the
+/// frame parses and the subband's samples follow the formula, s'' 2^(1 - 63/3) = s'' 2^-20.
 #[test]
-fn scalefactor_63_is_invalid() {
-    // Layer I: sb 0, channel 0 allocation 2, its scalefactor index 63.
+fn scalefactor_63_decodes() {
+    // s'' 2^(1 - i/3) in Q26 for code v of an L-level quantiser.
+    let want = |v: u32, l: u32, i: u32| {
+        (2.0 * v as f64 - (l as f64 - 1.0)) / l as f64 * 2f64.powf(1.0 - i as f64 / 3.0) * Q26
+    };
+    let mut side = Side::default();
+
+    // Layer I: sb 0, channel 0 allocation 2 (7 levels, 3-bit samples), scalefactor index 63;
+    // the sample of granule g is g % 7.
     let s = spec(Version::Mpeg1, Layer::I, Mode::Stereo, 0, 384, 44_100);
     let mut w = BitWriter::new();
     for sb in 0..32 {
@@ -159,37 +168,48 @@ fn scalefactor_63_is_invalid() {
         }
     }
     w.put(63, 6);
+    for g in 0..12 {
+        w.put(g % 7, 3);
+    }
     let (bytes, h) = hand_frame(&s, &w);
-    assert_eq!(parse_err(&bytes, &h), Err(Invalid::ScalefactorIndex63));
+    let p = parse(&bytes, &h, &mut side).expect("Layer I: index 63 parses");
+    for g in 0..12 {
+        let mut out = [[0i32; 32]; 6];
+        assert_eq!(granule(&bytes, &h, &side, &p, g, &mut out), 1);
+        let x = want(g as u32 % 7, 7, 63);
+        assert!((out[0][0] as f64 - x).abs() <= 4.0, "Layer I g {g}: {} vs {x}", out[0][0]);
+    }
 
-    // Layer II (B.2a): sb 0, channel 0 allocation 1, scfsi 0, indices 5, 63.
+    // Layer II (B.2a): sb 0, channel 0 allocation 4 (row A: 31 levels, 5-bit samples), scfsi 0
+    // with indices 63, 5, 63 for parts 0, 1, 2; the sample of slot t is 7 t % 31.
     let s = spec(Version::Mpeg1, Layer::II, Mode::Stereo, 0, 128, 44_100);
     let (_, h) = hand_frame(&s, &BitWriter::new());
     let t = layer2_table(&h);
+    assert_eq!(t.quant(0, 4).map(|q| (q.levels, q.bits, q.grouped)), Some((31, 5, false)));
     let mut w = BitWriter::new();
     for sb in 0..t.sblimit {
         for ch in 0..2 {
-            w.put(u32::from(sb == 0 && ch == 0), t.nbal(sb));
+            w.put(if sb == 0 && ch == 0 { 4 } else { 0 }, t.nbal(sb));
         }
     }
     w.put(0, 2);
-    w.put(5, 6);
-    w.put(63, 6);
+    for i in [63, 5, 63] {
+        w.put(i, 6);
+    }
+    for slot in 0..36 {
+        w.put(7 * slot % 31, 5);
+    }
     let (bytes, h) = hand_frame(&s, &w);
-    assert_eq!(parse_err(&bytes, &h), Err(Invalid::ScalefactorIndex63));
-    // The same frame with 62 parses (it fits: one subband).
-    let mut w2 = BitWriter::new();
-    for sb in 0..t.sblimit {
-        for ch in 0..2 {
-            w2.put(u32::from(sb == 0 && ch == 0), t.nbal(sb));
+    let p = parse(&bytes, &h, &mut side).expect("Layer II: index 63 parses");
+    for g in 0..12 {
+        let mut out = [[0i32; 32]; 6];
+        assert_eq!(granule(&bytes, &h, &side, &p, g, &mut out), 3);
+        for k in 0..3 {
+            let slot = 3 * g as u32 + k as u32;
+            let x = want(7 * slot % 31, 31, [63, 5, 63][g / 4]);
+            assert!((out[k][0] as f64 - x).abs() <= 4.0, "Layer II slot {slot}: {} vs {x}", out[k][0]);
         }
     }
-    w2.put(0, 2);
-    w2.put(5, 6);
-    w2.put(62, 6);
-    w2.put(0, 6);
-    let (bytes, h) = hand_frame(&s, &w2);
-    assert!(parse_err(&bytes, &h).is_ok());
 }
 
 #[test]
@@ -350,8 +370,8 @@ fn random_frames_never_panic() {
         let h = parse_header([0xFF, b1, b2, b3]).expect("valid header");
         let mut frame: Vec<u8> = (0..h.frame_len).map(|_| next() as u8).collect();
         if n % 2 == 1 {
-            // Sparse payload: mostly small allocations and no scalefactor 63, so the frame can
-            // pass; the random-byte frames above mostly end in an Invalid.
+            // Sparse payload: mostly small allocations, so the frame can pass; the random-byte
+            // frames above mostly end in an Invalid.
             for b in frame.iter_mut() {
                 *b &= (next() as u8) & (next() as u8) & (next() as u8);
             }

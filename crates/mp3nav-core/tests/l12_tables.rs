@@ -165,7 +165,7 @@ fn dequantize_matches_f64() {
             _ => 0,
         };
         let vmax = if grouped { (l - 1).max(((1u32 << bits) - 1) / (l * l)) } else { l };
-        for i in 0..=62u32 {
+        for i in 0..=63u32 {
             for v in 0..=vmax {
                 let exact = (2.0 * v as f64 - (l as f64 - 1.0)) / l as f64 * 2f64.powf(1.0 - i as f64 / 3.0);
                 let got = dequantize(v, l, i) as f64 / one;
@@ -178,7 +178,7 @@ fn dequantize_matches_f64() {
 #[test]
 fn dequantize_exact_points() {
     for (l, _) in all_levels() {
-        for i in 0..=62 {
+        for i in 0..=63 {
             assert_eq!(dequantize((l - 1) / 2, l, i), 0, "L {l}");
         }
     }
@@ -191,12 +191,13 @@ fn dequantize_exact_points() {
 
 #[test]
 fn dequantize_never_panics() {
-    for scf in [63, 64, 255, u32::MAX] {
+    // Index 63 decodes (2^-20, SPEC 4.3, ledger R9); only indices above it give 0.
+    for scf in [64, 65, 255, u32::MAX] {
         assert_eq!(dequantize(1, 7, scf), 0);
     }
     assert_eq!(dequantize(1, 0, 0), 0);
     for (l, _) in all_levels() {
-        for scf in 0..=62 {
+        for scf in 0..=63 {
             for v in [0, 1, l, 2 * l, 3 * l, 1 << 20, u32::MAX - 1, u32::MAX] {
                 let _ = dequantize(v, l, scf);
             }
