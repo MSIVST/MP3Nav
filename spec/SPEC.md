@@ -358,9 +358,9 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      - On a forward-only source the range runs to the end of input.
   3. **First frame:** the first offset after the tags, within 65,536 bytes, where a valid header (§4.1)
      starts and is **confirmed**.
-     - Confirmed: the next non-zero byte after the frame starts a header compatible with it. When
-       only zero bytes remain before the end of the audio range (or of the input), the frame is also
-       confirmed.
+     - Confirmed: the next non-zero byte after the frame starts a header compatible with it. The
+       frame is also confirmed when only zero bytes follow it before the end of the audio range (or
+       of the input), or before the end of a full window.
      - Compatible: the same version, layer, sample rate and channel count.
      - No confirmed frame → `ERR_FORMAT`.
      - `channels` and `rate` come from this frame.
