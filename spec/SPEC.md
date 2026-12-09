@@ -1,7 +1,7 @@
 # MP3Nav-RS specification
 
 Version 0.4, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
-plan 2 in progress.
+plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1).
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
