@@ -53,6 +53,8 @@ pub struct Stream {
     xing: Xing,
     /// Offset of the tag frame (when `has_tag`).
     tag_off: u64,
+    /// The last zero run `confirmed` scanned, as source offsets `[start, end)`.
+    zeros: [u64; 2],
     /// Offset of the first audio frame, as far as it is known before reading.
     audio_start: u64,
     /// End of the audio range; 0 when the source is forward-only.
@@ -91,6 +93,7 @@ impl Default for Stream {
             window: Window::default(),
             xing: Xing::default(),
             tag_off: 0,
+            zeros: [0; 2],
             audio_start: 0,
             audio_end: 0,
             lo: 0,
@@ -141,11 +144,20 @@ enum Last {
 /// SPEC 6.1 (Open step 3): the frame at `data[0]` is confirmed when the next non-zero byte after
 /// it starts a compatible header, or when only zero bytes follow it up to the end of what can be
 /// seen. `None` = undecided, more input is needed.
-fn confirmed(data: &[u8], h: &Header, last: Last) -> Option<bool> {
+///
+/// `pos` is the source offset of `data[0]`, and `run` the last zero run scanned, as source offsets
+/// `[start, end)`: a candidate whose look-ahead lands inside it does not scan those bytes again, so
+/// many candidates in front of one long zero run cost one scan, not one each (SPEC 7).
+fn confirmed(data: &[u8], h: &Header, last: Last, pos: u64, run: &mut [u64; 2]) -> Option<bool> {
     let Some(rest) = data.get(h.frame_len..) else {
         return if last == Last::More { None } else { Some(false) };
     };
-    let zeros = rest.iter().take_while(|&&b| b == 0).count();
+    let at = pos.saturating_add(h.frame_len as u64);
+    let known = if run[0] <= at && at < run[1] { ((run[1] - at) as usize).min(rest.len()) } else { 0 };
+    let zeros = known + rest.get(known..).unwrap_or(&[]).iter().take_while(|&&b| b == 0).count();
+    if zeros > 0 {
+        *run = [if known > 0 { run[0] } else { at }, at.saturating_add(zeros as u64)];
+    }
     let next = rest.get(zeros..).unwrap_or(&[]);
     if next.is_empty() {
         return if last == Last::More { None } else { Some(true) };
@@ -460,17 +472,18 @@ impl Stream {
     fn confirm(&mut self, win: &mut [u8], src: &mut dyn Source, h: &Header) -> bool {
         loop {
             let data = self.window.data(win);
-            let have = data.len();
-            if let Some(c) = confirmed(data, h, Last::More) {
+            let (have, pos) = (data.len(), self.window.pos());
+            if let Some(c) = confirmed(data, h, Last::More, pos, &mut self.zeros) {
                 return c;
             }
             if have >= win.len() {
-                return confirmed(data, h, Last::Full).unwrap_or(false);
+                return confirmed(data, h, Last::Full, pos, &mut self.zeros).unwrap_or(false);
             }
             self.window.fill(win, src);
             let data = self.window.data(win);
+            let pos = self.window.pos();
             if data.len() <= have {
-                return confirmed(data, h, Last::End).unwrap_or(false);
+                return confirmed(data, h, Last::End, pos, &mut self.zeros).unwrap_or(false);
             }
         }
     }

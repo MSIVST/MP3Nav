@@ -72,7 +72,7 @@ skipped count equal the host `stream_dump`'s in both builds.
 | Memory | `mp3nav_memsize(8192)` ≤ 38,312 | 35,472 | measured on the target | pass |
 | Stream speed | Reported | 23.26 and 28.15 M instr per audio second on the 128 and 320 kbit/s music (`-s`: 32.83 and 39.44), against 22.97 and 27.77 for the frame API alone: open, reads and the trim add 0.3 to 0.4 M/s | the 2 music excerpts | reported |
 
-The ARM PCM equals the host `decode_raw` PCM on all 22 Layer III files and all 42 Layer I/II files, in both builds. Layer I/II stack is below Layer III's (static frame sizes from disassembly, not measured: `mp3nav_frame_decode` 128 B and `frame_l12` 144 B at O3, 112 B and 152 B at `-s`). The Layer III gate files' stack rose from 1,428 to 1,572 B (O3; `-s` 1,804 to 1,884) when `frame_l3` became its own frame; the `id3v24_art_footer_vbr2_v1` rise to 1,768 B in the first plan 2 build was the Layer I/II path: four false syncs inside the tag (1 Layer I, 3 Layer II) reached `frame_l12` and its 752 B frame, and it is 1,572 B now. Where the instructions
+The ARM PCM equals the host `decode_raw` PCM on all 22 Layer III files and all 42 Layer I/II files, in both builds. Layer I/II stack is below Layer III's (static frame sizes from disassembly, not measured: `mp3nav_frame_decode` 128 B and `frame_l12` 144 B at O3, 112 B and 152 B at `-s`). The Layer III gate files' stack rose from 1,428 to 1,572 B (O3; `-s` 1,804 to 1,884) when `frame_l3` became its own frame in plan 2, and is 1,612 B (`-s` 1,932) in plan 3; the `id3v24_art_footer_vbr2_v1` rise to 1,768 B in the first plan 2 build was the Layer I/II path: four false syncs inside the tag (1 Layer I, 3 Layer II) reached `frame_l12` and its 752 B frame, and it is 1,612 B now. Where the instructions
 go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes added 0.04 M/s):
 synthesis 41% (9.5 M/s), hybrid filter bank 27% (6.2), Huffman and bit reading 13% (3.0),
 requantisation 10% (2.4), stereo 5% (1.1), memory copies 3% (0.7). The IMDCT keeps its i32 path on
@@ -111,8 +111,11 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   = 1) when F is present and the file is not several files joined; otherwise it is estimated from the
   bitrate, or -1 when the source is forward-only.
 - **Seek:** `mp3nav_seek(s, 0)` returns to the state after open and repeats the output exactly. A
-  CBR seek is sample-exact. Other seeks use the Xing table or the mean bitrate and are estimates
-  (within one frame on the LAME fixtures). A seek decodes or drops at most 21 frames.
+  CBR seek is sample-exact. Other seeks are estimates: with a Xing TOC the landing is within one frame
+  of the target on the fixtures; with the mean-bitrate map it follows how far the local bitrate strays
+  from the mean (3 frames on `valid/m1_vbr5_mono_clicks.mp3`); neither is guaranteed. The TOC is read
+  as fractions of the audio bytes (B counts the tag frame) from the first audio frame (ledger R12). A
+  seek decodes or drops at most 21 frames.
 - **Damaged input:** a frame the decoder drops is skipped and counted (`mp3nav_skipped_frames`); zero
   bytes between frames are skipped silently; any other junk drops the bit reservoir; a read
   decodes at most one frame. After `MP3NAV_ERR_DECODE`, `read` and `seek` keep returning it.
@@ -120,9 +123,11 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   with sp at the top of a stack that the caller gives (`MP3NAV_ONSTACK_WORDS` = 1,024 words) through a
   `run_on_stack(fn, arg, base, words)` function of the caller's. `tools/arm/start.S` has one in ARM
   state; declare yours `.type %function`, or a Thumb caller's `bl` runs it as Thumb.
-- **Limits:** each call decodes, drops or scans at most one frame's worth of work: 2,000,000
-  instructions plus 16 per byte skipped or read (SPEC §7, §6.1 Limits). A seek is bounded by the 21
-  frames it may decode or drop.
+- **Limits:** each call does at most 2,000,000 instructions per frame decoded, dropped or scanned, plus
+  16 per byte skipped or read (SPEC §6.1 Limits, §7); a seek's bound is 22 frames of that. On the ARM1176
+  emulator this holds for runs of 0xFF, zero and free-format junk of any length measured (up to 2 MiB). A
+  valid header at every third byte costs about 500 instructions per rejected candidate in the stream layer,
+  which SPEC §7 does not yet count.
 
 ## Known limitations of the frame API (plans 1 and 2)
 
@@ -143,8 +148,9 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
 
 ## Known limitations of the stream API (plan 3)
 
-- Only CBR seeks are sample-exact. A seek in a VBR file (Xing table or mean bitrate) is an estimate
-  (SPEC §6.1, Accuracy), and the end bound after it applies at the estimated position.
+- Only CBR seeks are sample-exact. A seek in a VBR file is an estimate: within one frame of the target
+  with a Xing TOC on the fixtures, 3 frames with the mean bitrate on `m1_vbr5_mono_clicks`, and the end
+  bound after it applies at the estimated position (SPEC §6.1, Accuracy).
 - A forward-only source cannot seek, and has no duration unless a Xing tag gives the frame count.
 - Free-format streams are not played (as for the frame API).
 - Speed and stack figures are for the ARM1176 emulator (see above); the unit has not run this build.

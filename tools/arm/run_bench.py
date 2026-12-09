@@ -47,7 +47,7 @@ PAINT = 0xDEADBEEF
 FLUSH_EVERY = 200          # calls between translation-cache flushes (Unicorn 2.1.4 JIT fault workaround)
 CTX_FMT = '<12I'           # struct bench_ctx
 TIMEOUT_US = 3600 * 1000000
-STREAM_CTX_FMT = '<18I'    # struct stream_ctx (bench.h), at CTX + 0x100
+STREAM_CTX_FMT = '<26I'    # struct stream_ctx (bench.h), at CTX + 0x100
 MARK_BEGIN, MARK_OPEN, MARK_READ, MARK_SEEK = 0, 1, 2, 3
 MARK_NAMES = {MARK_OPEN: 'open', MARK_READ: 'read', MARK_SEEK: 'seek'}
 STACK_WINDOW = 0x4000      # bytes below stream_main's SP that are painted and measured after each call
@@ -189,7 +189,7 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
     uc.mem_write(CTX, struct.pack(CTX_FMT, IN, len(mp3), OUT, out_cap, 0, 0, 0, 0, 0, 0, 0, 0))
     targets = list(seeks) + [0] * (8 - len(seeks))
     uc.mem_write(CTX + 0x100, struct.pack(STREAM_CTX_FMT, (1 if full else 0) | (2 if onstack else 0), len(seeks),
-                                          *targets, 0, 0, 0, 0, 0, 0, 0, 0))
+                                          *targets, *([0] * 16)))
     uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
     uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
     uc.reg_write(UC_ARM_REG_CPSR, 0x1DF)
@@ -247,11 +247,12 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
         uc.ctl_flush_tb()
 
     c = struct.unpack(CTX_FMT, uc.mem_read(CTX, 48))
-    x = struct.unpack(STREAM_CTX_FMT, uc.mem_read(CTX + 0x100, 72))
+    x = struct.unpack(STREAM_CTX_FMT, uc.mem_read(CTX + 0x100, 104))
     rc, samples, heap_peak = signed(c[4]), c[7], c[10]
     open_rc, end_rc, ch, rate, dur_lo, dur_hi, exact, memsize = (signed(x[10]), signed(x[11]), signed(x[12]),
                                                                   signed(x[13]), x[14], x[15], x[16], x[17])
     duration = signed(dur_hi) * (1 << 32) + dur_lo
+    tells = x[18:26]
     pcm = bytes(uc.mem_read(OUT, samples * 2))
     calls, seeks_out, cur, off, skipped = [], [], None, 0, 0
     full_len, full_hash = 0, hashlib.sha256()
@@ -262,7 +263,7 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
         calls.append([kind, n_instr - marks[i - 1][4], depth, pdepth, res, sk])
         skipped = sk
         if kind == MARK_SEEK:
-            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
+            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'tell': tells[len(seeks_out)], 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
             seeks_out.append(cur)
         elif kind == MARK_READ:
             if res > 0:

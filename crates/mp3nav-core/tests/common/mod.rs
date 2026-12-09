@@ -267,6 +267,8 @@ pub struct Out {
     pub end: Result<usize, StreamError>,
     /// `tell()` after the last read.
     pub tell: u64,
+    /// `tell()` right after the seek of `stream_seek_all` (0 without one).
+    pub seek_tell: u64,
 }
 
 impl Out {
@@ -315,11 +317,13 @@ pub fn stream_seek_all(
         skipped: 0,
         end: Ok(0),
         tell: 0,
+        seek_tell: 0,
     };
     let mut seeked = Ok(());
     if open.is_ok() {
         if let Some(t) = seek {
             seeked = s.seek(&mut win, &mut src, t);
+            out.seek_tell = s.tell();
         }
         let mut buf = vec![0i16; capacity * s.channels() as usize];
         for _ in 0..(data.len() + 16) * 1152 {

@@ -73,6 +73,6 @@ fn main() {
         o.count(),
         o.skipped,
         code(o.end),
-        seek.map_or(String::new(), |_| format!(",\"seek\":{}", code(seeked.map(|_| 0)))),
+        seek.map_or(String::new(), |_| format!(",\"seek\":{},\"seek_tell\":{}", code(seeked.map(|_| 0)), o.seek_tell)),
     );
 }

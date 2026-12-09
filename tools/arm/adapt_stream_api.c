@@ -6,6 +6,7 @@
 #include <string.h>
 #include "mp3nav_rs.h"
 #include "mp3nav_rs_onstack.h"
+#include "mp3nav_rs_frame.h"
 #include "bench.h"
 
 /* start.S, ARM state: the runner paints this region and reads back how far it was used. */
@@ -72,7 +73,7 @@ void stream_main(struct bench_ctx *c)
    else
       r = mp3nav_open_memory(&s, mem, n, c->in, c->in_len);
    x->open_rc = r;
-   stream_mark(seq++, MARK_OPEN, r, 0);
+   stream_mark(seq++, MARK_OPEN, r, r == MP3NAV_OK ? mp3nav_skipped_frames(s) : 0);
    if (r != MP3NAV_OK) return;
    ch = mp3nav_channels(s);
    d = mp3nav_duration(s);
@@ -99,6 +100,7 @@ void stream_main(struct bench_ctx *c)
       r = onstack ? mp3nav_seek_onstack(run_on_stack, stream_priv, STREAM_PRIV_WORDS, s, (long long)x->seeks[i])
                   : mp3nav_seek(s, (long long)x->seeks[i]);
       stream_mark(seq++, MARK_SEEK, r, mp3nav_skipped_frames(s));
+      x->tells[i] = (unsigned long)mp3nav_tell(s);
       if (r != MP3NAV_OK) continue;
       for (k = 0; k < STREAM_READS_AFTER_SEEK; k++) {
          short *pcm = c->out + c->samples;
@@ -109,5 +111,10 @@ void stream_main(struct bench_ctx *c)
          if (r <= 0) break;
          c->samples += (unsigned long)r * (unsigned long)ch;
       }
+   }
+   mp3nav_close(s);
+   if (x->flags & STREAM_LINK) {          /* never run: keeps the rest of the C API in the link proof */
+      mp3nav_frame_reset(0);
+      x->open_rc = mp3nav_frame_decode_onstack(run_on_stack, stream_priv, STREAM_PRIV_WORDS, 0, 0, 0, 0, 0, 0, 0);
    }
 }
