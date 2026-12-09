@@ -75,6 +75,15 @@ fn first_frame(data: &[u8]) -> (u64, Option<xing::Xing>) {
     (h.samples_per_frame() as u64, tag)
 }
 
+/// Where the audio begins: the end of the ID3v2 tags.
+fn audio_start(data: &[u8]) -> usize {
+    let mut start = 0;
+    while let Some(n) = id3v2_len(&data[start..]) {
+        start += n as usize;
+    }
+    start
+}
+
 #[test]
 fn seek_zero_replays_exactly() {
     for (name, path) in stream_fixtures() {
@@ -89,6 +98,13 @@ fn seek_zero_replays_exactly() {
         assert_eq!(o.s.duration(), f.duration, "{name}");
         let again = o.read_to_end(None);
         assert!(again == f.pcm, "{name}: output after seek(0) differs ({} vs {})", again.len(), f.pcm.len());
+        assert_eq!(o.s.skipped_frames(), f.skipped, "{name}");
+        assert_eq!(o.s.tell(), f.tell, "{name}");
+        // And again from the end of the stream.
+        assert_eq!(o.seek(0), Ok(()), "{name}");
+        assert_eq!(o.s.tell(), 0, "{name}");
+        let third = o.read_to_end(None);
+        assert!(third == f.pcm, "{name}: output after seek(0) from the end differs");
         assert_eq!(o.s.skipped_frames(), f.skipped, "{name}");
         assert_eq!(o.s.tell(), f.tell, "{name}");
     }
@@ -134,8 +150,9 @@ fn cbr_seeks_are_sample_exact() {
 /// After `seek(t)` and a read to the end, the output must equal `full[t + m * spf..]` over their
 /// whole overlap for exactly one `m` within `-max..=max`, and the overlap must be at least 2,048
 /// samples; returns that `m`, or `None`. `tell()` must be `t` right after the seek.
-fn landing(data: &[u8], f: &Out, t: u64, max: i64, name: &str) -> Option<i64> {
-    let spf = first_frame(data).0 as i64;
+fn landing(data: &[u8], f: &Out, t: u64, max: i64, joined: bool, name: &str) -> Option<i64> {
+    let (spf, tag) = first_frame(data);
+    let spf = spf as i64;
     let ch = f.channels as usize;
     let mut o = Open::new(data, 8192, false);
     assert_eq!(o.seek(t), Ok(()), "{name} seek {t}");
@@ -151,7 +168,16 @@ fn landing(data: &[u8], f: &Out, t: u64, max: i64, name: &str) -> Option<i64> {
         }
     }
     assert!(found.len() <= 1, "{name}: seek {t} matches several offsets {found:?}");
-    found.first().copied()
+    let m = found.first().copied()?;
+    // The length after the seek (R14c): the end bound applies at the estimated position.
+    // T is the output-numbered end of the frames, L the full output length.
+    let lo = tag.filter(|x| x.lame).map_or(0, |x| i64::from(x.delay) + 529);
+    let audio_frames = (frame_offsets(&data[audio_start(data)..]).len() - usize::from(tag.is_some())) as i64;
+    let end = audio_frames * spf - lo - m * spf;
+    let bound = tag.is_some_and(|x| x.lame && x.frames > 0) && !joined;
+    let want = if bound { end.min(f.count() as i64) } else { end } - t as i64;
+    assert_eq!(got.len() as i64 / ch as i64, want, "{name}: output length after seek {t} (m = {m})");
+    Some(m)
 }
 
 fn landings(stems: &[&str], max: i64) {
@@ -162,7 +188,7 @@ fn landings(stems: &[&str], max: i64) {
         let d = f.duration.expect(stem);
         let spf = first_frame(&data).0 as i64;
         for t in [d / 2, d / 4 * 3] {
-            let m = landing(&data, &f, t, max, stem);
+            let m = landing(&data, &f, t, max, false, stem);
             eprintln!("landing: {stem} target {t} -> e = {:?} samples", m.map(|m| m * spf));
             if m.is_none() {
                 missed.push(format!("{stem} target {t}"));
@@ -253,7 +279,7 @@ fn joined_file_seeks() {
     o.read_to_end(Some(70_000));
     assert_eq!(o.seek(0), Ok(()));
     assert!(o.read_to_end(None) == f.pcm, "seek(0) did not replay the joined stream");
-    let m = landing(&data, &f, 100_000, 1, "joined");
+    let m = landing(&data, &f, 100_000, 1, true, "joined");
     eprintln!("joined landing: target 100000 -> e = {:?} samples", m.map(|m| m * 1152));
     assert!(m.is_some(), "seek 100000 landed more than one frame away");
 }
@@ -375,4 +401,65 @@ fn garbage_xing_fields_are_safe() {
         let got = o.read_to_end(None);
         assert!(got.len() / o.s.channels() as usize <= ceiling, "seek {t}: {} samples", got.len());
     }
+}
+
+#[test]
+fn nonmonotone_toc_seek_is_bounded() {
+    // lame_vbr2_joint with F and B kept and only the table changed: [0, 200, 100 x 98].
+    let mut data = by_name("lame_vbr2_joint");
+    let id = data.windows(4).position(|w| w == b"Xing").expect("Xing");
+    data[id + 16] = 0;
+    data[id + 17] = 200;
+    data[id + 18..id + 116].fill(100);
+    let f = full(&data);
+    let spf = 1152u64;
+    let d = f.duration.unwrap();
+    let ch = f.channels as usize;
+    let bytes = Rc::new(Cell::new(0));
+    let mut src = Counting { inner: MemorySource::new(&data), bytes: bytes.clone() };
+    let mut win = vec![0u8; 4096];
+    let mut s = Box::<Stream>::default();
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    let before = bytes.get();
+    let t = d / 2;
+    assert_eq!(s.seek(&mut win, &mut src, t), Ok(()));
+    // At most 21 frames are decoded or dropped, so about 21 frames of bytes plus two window
+    // fills are read; the longest frame of this file is 1,000 bytes or less.
+    let read = bytes.get() - before;
+    let frames = frame_offsets(&data);
+    let longest = frames.iter().map(|(_, h)| h.frame_len as u64).max().unwrap();
+    assert!(read <= 21 * longest + 2 * 4096, "seek read {read} bytes");
+    let mut got = 0;
+    let mut buf = vec![0i16; 1152 * ch];
+    loop {
+        match s.read(&mut win, &mut src, &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n as u64,
+        }
+    }
+    assert!(got + t + 21 * spf >= f.count() as u64, "only {got} samples after seek {t}");
+}
+
+#[test]
+fn seek_into_long_zero_gap_continues() {
+    let clean = by_name("m1_cbr128_stereo_tone");
+    let at = frame_offsets(&clean)[29].0;
+    let mut data = clean[..at].to_vec();
+    data.extend(std::iter::repeat(0u8).take(80_000));
+    data.extend_from_slice(&clean[at..]);
+    let f = full(&data);
+    assert_eq!(f.count(), full(&clean).count(), "zeros between frames change nothing");
+    let t = 47_682;
+    let mut o = Open::new(&data, 8192, false);
+    assert_eq!(o.seek(t), Ok(()));
+    let got = o.read_to_end(None);
+    let ch = f.channels as usize;
+    // The CBR map knows nothing of the gap, so the numbering after the seek is not t's; but the
+    // search crosses the gap and the output is the full decode's tail, from the frames after it
+    // (the first two, starved by the reset, are dropped).
+    assert!(got.len() / ch + 31 * 1152 >= f.count(), "only {} samples after the seek", got.len() / ch);
+    // The filter bank starts from silence, so the first frame or two may differ.
+    let tail = &f.pcm[f.pcm.len() - got.len()..];
+    let settled = 2 * 1152 * ch;
+    assert!(got[settled..] == tail[settled..], "output after the seek is not the full output's tail");
 }

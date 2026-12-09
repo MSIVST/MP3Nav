@@ -377,3 +377,23 @@ impl<S: Source> Source for SeekSwitch<S> {
         !self.broken.get() && self.inner.seek(pos)
     }
 }
+
+/// Wraps a source and counts the bytes it delivers.
+pub struct Counting<S> {
+    pub inner: S,
+    pub bytes: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl<S: Source> Source for Counting<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let n = self.inner.read(buf);
+        self.bytes.set(self.bytes.get() + n as u64);
+        n
+    }
+    fn len(&self) -> Option<u64> {
+        self.inner.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        self.inner.seek(pos)
+    }
+}

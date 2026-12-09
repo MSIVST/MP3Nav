@@ -258,7 +258,7 @@ impl Stream {
         let mut found = None;
         if let Some(e) = audio_end.filter(|&e| e > start) {
             self.window.set_limit(Some(e));
-            match self.locate(win, src, true) {
+            match self.locate(win, src, true, false) {
                 Located::Frame(len) => found = Some((len, Some(e))),
                 _ if !self.goto(start, src) => return Err(StreamError::Decode),
                 _ => {}
@@ -266,7 +266,7 @@ impl Stream {
         }
         if found.is_none() {
             self.window.set_limit(None);
-            if let Located::Frame(len) = self.locate(win, src, true) {
+            if let Located::Frame(len) = self.locate(win, src, true, false) {
                 found = Some((len, None));
             }
         }
@@ -389,12 +389,13 @@ impl Stream {
     /// Zero bytes before it are skipped silently; a non-zero byte skipped drops the bit
     /// reservoir and makes the next frame need confirming (SPEC 6.1, Read). While `opening`,
     /// every frame is confirmed, none is compared with the first frame, and the search ends
-    /// 65,536 bytes in. Otherwise frames not compatible with the first are consumed, counted
+    /// 65,536 bytes in. `after_junk` starts the search as if junk had been skipped, so the first
+    /// frame must be confirmed (the seek's search). Otherwise frames not compatible with the first are consumed, counted
     /// and the reservoir is dropped.
     #[inline(never)]
-    fn locate(&mut self, win: &mut [u8], src: &mut dyn Source, opening: bool) -> Located {
+    fn locate(&mut self, win: &mut [u8], src: &mut dyn Source, opening: bool, after_junk: bool) -> Located {
         let mut spent: u64 = 0;
-        let mut junk = false;
+        let mut junk = after_junk;
         loop {
             if self.window.data(win).len() < LOOKAHEAD {
                 self.window.fill(win, src);
@@ -519,7 +520,7 @@ impl Stream {
     /// Decodes or drops the next frame; sets `done` at the end.
     #[inline(never)]
     fn step(&mut self, win: &mut [u8], src: &mut dyn Source) {
-        match self.locate(win, src, false) {
+        match self.locate(win, src, false, false) {
             Located::End => self.done = 1,
             Located::Cut => {
                 self.skipped = self.skipped.saturating_add(1);
@@ -616,15 +617,22 @@ impl Stream {
         }
         let counted = self.skipped;
         self.start = t;
-        match self.locate(win, src, true) {
+        // The search confirms its frame as after junk and has no byte limit (R14b).
+        match self.locate(win, src, false, true) {
             Located::Frame(_) => {
-                self.decoded = self.landing_index(self.window.pos()).saturating_mul(spf);
+                // The floor bounds the walk to 21 frames, whatever the map says (R14a).
+                let k = self.landing_index(self.window.pos()).max((t / spf).saturating_sub(20));
+                self.decoded = k.saturating_mul(spf);
+                self.done = 0;
                 // Pre-roll: whole frames before the one holding t are decoded and dropped.
                 while self.decoded.saturating_add(spf) <= t && self.done == 0 {
                     self.step(win, src);
                 }
             }
-            _ => self.done = 1,
+            _ => {
+                self.done = 1;
+                self.decoded = t.min(self.hi);
+            }
         }
         // The pre-roll's frames are not counted, nor is any of its output kept.
         self.skipped = counted;
