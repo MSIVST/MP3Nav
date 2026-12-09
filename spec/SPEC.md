@@ -360,7 +360,8 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      starts and is **confirmed**.
      - Confirmed: the next non-zero byte after the frame starts a header compatible with it. The
        frame is also confirmed when only zero bytes follow it before the end of the audio range (or
-       of the input), or before the end of a full window.
+       of the input), or before the end of a full window. A header that the end of a full window
+       cuts off is taken as compatible.
      - Compatible: the same version, layer, sample rate and channel count.
      - A candidate whose frame is not wholly in the input cannot be confirmed. The search limit
        counts whole headers: one that starts within the 65,536 bytes but ends past them is outside.
@@ -378,6 +379,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      - The tag frame is not played.
      - The first audio frame is the frame after the tag frame, or the first frame when there is no
        tag. Decoded samples are numbered from 0 at its first sample.
+     - **Numbering counts frame slots:** every later frame the stream consumes advances the
+       numbering by spf, whether it is decoded or dropped (`BAD` or incompatible). A dropped frame
+       therefore leaves a gap in the output instead of shifting the trim, `tell` or a seek's frame
+       index. A frame cut off at the end of the input does not count.
   5. **Joined files (seekable, F and B present):** if a valid header starts at (tag frame offset + B)
      and that offset is inside the audio range, the tag describes only the first part. The stream is
      then *joined*: there is no end trim, the duration is estimated, and `duration_exact` is 0.
