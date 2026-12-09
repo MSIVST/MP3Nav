@@ -183,48 +183,84 @@ fn syncsafe(n: usize) -> [u8; 4] {
     [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F]
 }
 
-fn id3v2(version: u8, flags: u8, body: usize, footer: bool) -> Vec<u8> {
+/// An ID3v2 tag whose body is `body`; with `footer` the flag 0x10 and a `3DI` footer.
+fn id3v2(version: u8, body: &[u8], footer: bool) -> Vec<u8> {
+    let flags = if footer { 0x10 } else { 0 };
     let mut t = b"ID3".to_vec();
     t.extend_from_slice(&[version, 0, flags]);
-    t.extend_from_slice(&syncsafe(body));
-    // Body bytes that look like frame headers would still be skipped whole.
-    t.resize(10 + body, 0xFF);
+    t.extend_from_slice(&syncsafe(body.len()));
+    t.extend_from_slice(body);
     if footer {
         t.extend_from_slice(b"3DI");
         t.extend_from_slice(&[version, 0, flags]);
-        t.extend_from_slice(&syncsafe(body));
+        t.extend_from_slice(&syncsafe(body.len()));
     }
     t
 }
 
-#[test]
-fn id3_and_ape_tags_are_skipped() {
-    let bare = fixture("container/lame_cbr128_stereo.mp3");
-    let want = clean(&bare);
-    let mut data = id3v2(3, 0, 300, false);
-    data.extend(id3v2(4, 0x10, 77, true));
-    data.extend_from_slice(&bare);
-    // APEv2 with a header, then ID3v1.
-    let items = vec![0x41u8; 20];
-    let le = |n: u32| n.to_le_bytes();
-    let ape = |flags: u32| {
+/// APEv2 tag around `items`, with a header when `header` (the footer's flag bit 31 says so).
+fn ape(items: &[u8], header: bool) -> Vec<u8> {
+    let part = |flags: u32| {
         let mut t = b"APETAGEX".to_vec();
-        t.extend_from_slice(&le(2000));
-        t.extend_from_slice(&le(items.len() as u32 + 32));
-        t.extend_from_slice(&le(1));
-        t.extend_from_slice(&le(flags));
+        t.extend_from_slice(&2000u32.to_le_bytes());
+        t.extend_from_slice(&(items.len() as u32 + 32).to_le_bytes());
+        t.extend_from_slice(&1u32.to_le_bytes());
+        t.extend_from_slice(&flags.to_le_bytes());
         t.extend_from_slice(&[0; 8]);
         t
     };
-    data.extend(ape(0xA000_0000));
-    data.extend_from_slice(&items);
-    data.extend(ape(0x8000_0000));
-    data.extend_from_slice(b"TAG");
-    data.resize(data.len() + 125, b'x');
+    let mut t = if header { part(0xA000_0000) } else { Vec::new() };
+    t.extend_from_slice(items);
+    t.extend(part(if header { 0x8000_0000 } else { 0 }));
+    t
+}
+
+/// ID3v1: `TAG` then 125 bytes starting with `body`.
+fn id3v1(body: &[u8]) -> Vec<u8> {
+    let mut t = b"TAG".to_vec();
+    t.extend_from_slice(body);
+    t.resize(128, b' ');
+    t
+}
+
+/// The tone fixture (no Xing tag) and a copy with APEv2 and ID3v1 tags after it, holding frames.
+fn tone_with_tail_tags() -> (Vec<u8>, Vec<u8>) {
+    let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let (lo, lh) = *frame_offsets(&tone).last().unwrap();
+    let frame = &tone[lo..lo + lh.frame_len];
+    let mut data = tone.clone();
+    data.extend(ape(frame, false));
+    data.extend(id3v1(&frame[..125]));
+    (tone, data)
+}
+
+#[test]
+fn id3_and_ape_tags_are_skipped() {
+    // Every tag body holds a real, compatible frame (or, in ID3v1's 125 bytes, a header), so a
+    // tag that is not recognised and skipped whole decodes extra samples or changes `skipped`.
+    let bare = fixture("container/lame_cbr128_stereo.mp3");
+    let want = clean(&bare);
+    let (lo, lh) = *frame_offsets(&bare).last().unwrap();
+    let frame = &bare[lo..lo + lh.frame_len];
+    // The footer of the first tag must be skipped too, or the second tag is not seen at all.
+    let mut data = id3v2(4, frame, true);
+    data.extend(id3v2(3, &[frame, frame].concat(), false));
+    data.extend_from_slice(&bare);
+    data.extend(ape(frame, true));
+    data.extend(id3v1(&frame[..125]));
     let o = clean(&data);
     assert_eq!(o.open, Ok(()));
     assert!(o.pcm == want.pcm);
     assert_eq!((o.duration, o.exact, o.skipped), (want.duration, true, 0));
+
+    // No Xing tag: the estimated duration uses the audio range without APEv2 and ID3v1 (here
+    // 24,659 bytes at 128 kbit/s), also with the tags' frames inside them.
+    let (tone, data) = tone_with_tail_tags();
+    let o = clean(&data);
+    let plain = clean(&tone);
+    assert_eq!(o.duration, Some(tone.len() as u64 * 8 * 44_100 / 128_000));
+    assert_eq!((o.duration, o.exact, o.skipped), (plain.duration, false, 0));
+    assert!(o.pcm == plain.pcm);
 
     let art = fixture("container/id3v24_art_footer_vbr2_v1.mp3");
     let seek = stream_all(&art, 4096, Reads::Whole, false, 1152);
@@ -232,6 +268,47 @@ fn id3_and_ape_tags_are_skipped() {
     assert_eq!(fwd.count(), 88_200);
     assert_eq!(fwd.skipped, 0);
     assert!(fwd.pcm == seek.pcm);
+}
+
+#[test]
+fn over_reporting_source_is_clamped() {
+    for name in ["container/id3v24_art_footer_vbr2_v1.mp3", "container/lame_vbr2_joint.mp3"] {
+        let data = fixture(name);
+        let a = clean(&data);
+        let b = stream_all(&data, 4096, Reads::Over, false, 1152);
+        assert_eq!(b.open, Ok(()), "{name}");
+        assert_eq!((b.duration, b.exact, b.skipped, b.end), (a.duration, a.exact, a.skipped, Ok(0)), "{name}");
+        assert!(b.pcm == a.pcm, "{name}");
+    }
+    // The tail read feeds the audio range: stale bytes would hide the trailing tags, which
+    // shows in the estimated duration.
+    let (_, data) = tone_with_tail_tags();
+    let a = clean(&data);
+    let b = stream_all(&data, 4096, Reads::Over, false, 1152);
+    assert_eq!((b.duration, b.exact, b.skipped), (a.duration, a.exact, a.skipped));
+    assert!(b.pcm == a.pcm);
+}
+
+#[test]
+fn dropped_frames_keep_the_end_trim() {
+    // R7: a dropped frame still takes its slot, leaving a gap instead of shifting the trim.
+    let bare = fixture("container/lame_cbr128_stereo.mp3");
+    let want = clean(&bare);
+    assert_eq!(want.count(), 88_200);
+    let mut data = bare.clone();
+    // Audio frame 40 is frame 41 (frame 0 is the tag). Side info: main_data_begin 9, private 3,
+    // scfsi 8, part2_3_length 12, then big_values 9 bits at side-info bits 32..41: set to 511.
+    let at = frame_offsets(&bare)[41].0 + 4;
+    data[at + 4] = 0xFF;
+    data[at + 5] |= 0x80;
+    let o = clean(&data);
+    assert_eq!(o.open, Ok(()));
+    assert!(o.skipped >= 1);
+    assert_eq!(o.count(), 88_200 - o.skipped as usize * 1152);
+    assert!(o.pcm[o.pcm.len() - 2000..] == want.pcm[want.pcm.len() - 2000..]);
+    let before = (39 * 1152 - 1105) * 2;
+    assert!(o.pcm[..before] == want.pcm[..before]);
+    assert_eq!(o.tell, 88_200);
 }
 
 #[test]

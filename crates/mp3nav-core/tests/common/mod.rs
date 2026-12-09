@@ -151,6 +151,23 @@ impl Source for Dyn<'_> {
     }
 }
 
+/// Wraps a source that reports `buf.len() + 100` bytes read after writing `buf.len()` (a
+/// misbehaving callback); the stream must clamp it.
+pub struct Overreport<S>(pub S);
+
+impl<S: Source> Source for Overreport<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let n = self.0.read(buf);
+        if n == buf.len() { n + 100 } else { n }
+    }
+    fn len(&self) -> Option<u64> {
+        self.0.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        self.0.seek(pos)
+    }
+}
+
 /// Wraps a source and delivers 1 byte per read.
 pub struct OneByte<S>(pub S);
 
@@ -231,6 +248,7 @@ use mp3nav_core::stream::{Stream, StreamError};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reads {
     Whole,
+    Over,
     One,
     Ragged,
 }
@@ -247,6 +265,8 @@ pub struct Out {
     pub skipped: u32,
     /// The result of the last `read` (`Ok(0)` at the end).
     pub end: Result<usize, StreamError>,
+    /// `tell()` after the last read.
+    pub tell: u64,
 }
 
 impl Out {
@@ -260,6 +280,7 @@ pub fn source<'a>(data: &'a [u8], reads: Reads, forward: bool) -> Dyn<'a> {
     let base = MemorySource::new(data);
     let s: Box<dyn Source + 'a> = match reads {
         Reads::Whole => Box::new(base),
+        Reads::Over => Box::new(Overreport(base)),
         Reads::One => Box::new(OneByte(base)),
         Reads::Ragged => Box::new(Ragged::new(base)),
     };
@@ -281,6 +302,7 @@ pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capac
         pcm: Vec::new(),
         skipped: 0,
         end: Ok(0),
+        tell: 0,
     };
     if open.is_ok() {
         let mut buf = vec![0i16; capacity * s.channels() as usize];
@@ -295,6 +317,7 @@ pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capac
             }
         }
         out.skipped = s.skipped_frames();
+        out.tell = s.tell();
     }
     out
 }

@@ -158,6 +158,23 @@ fn confirmed(data: &[u8], h: &Header, last: Last) -> Option<bool> {
     }
 }
 
+/// Reads until `buf` is full or the source ends; returns the bytes delivered. A source that
+/// reports more than it was asked for is clamped.
+fn read_full(buf: &mut [u8], src: &mut dyn Source) -> usize {
+    let mut got = 0;
+    while got < buf.len() {
+        let m = match buf.get_mut(got..) {
+            Some(rest) => src.read(rest).min(rest.len()),
+            None => 0,
+        };
+        if m == 0 {
+            break;
+        }
+        got += m;
+    }
+    got
+}
+
 impl Stream {
     /// Smallest window `open` and `read` accept, in bytes.
     pub const MIN_WINDOW: usize = 4096;
@@ -202,14 +219,7 @@ impl Stream {
         if !src.seek(len - n) {
             return None;
         }
-        let mut got = 0;
-        while got < n as usize {
-            let m = win.get_mut(got..n as usize).map_or(0, |b| src.read(b));
-            if m == 0 {
-                break;
-            }
-            got += m;
-        }
+        let got = read_full(win.get_mut(..n as usize)?, src);
         let total = tags::trailing_tags_len(win.get(..got)?, len);
         self.goto(0, src).then_some(total)
     }
@@ -304,14 +314,7 @@ impl Stream {
                 if !self.goto(at, src) {
                     return Err(StreamError::Decode);
                 }
-                let mut got = 0;
-                while got < 4 {
-                    let m = win.get_mut(got..4).map_or(0, |b| src.read(b));
-                    if m == 0 {
-                        break;
-                    }
-                    got += m;
-                }
+                let got = win.get_mut(..4).map_or(0, |b| read_full(b, src));
                 let head = win.get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok());
                 self.joined = (got == 4 && head.is_some_and(|w| parse_header(w).is_ok())) as u8;
             }
@@ -436,7 +439,9 @@ impl Stream {
                 self.window.consume(h.frame_len);
                 self.dec.drop_reservoir();
                 self.skipped = self.skipped.saturating_add(1);
-                junk = false;
+                self.drop_slot();
+                // Skipped non-zero bytes: the next frame needs confirming (SPEC "After junk").
+                junk = true;
                 continue;
             }
             return Located::Frame(h.frame_len);
@@ -489,6 +494,7 @@ impl Stream {
                 let count = k * ch;
                 let src_pcm = self.pcm.get(from..from.saturating_add(count));
                 let (Some(s), Some(d)) = (src_pcm, pcm.get_mut(..count)) else {
+                    self.state = FAILED;
                     return Err(StreamError::Decode);
                 };
                 for (d, s) in d.iter_mut().zip(s) {
@@ -523,9 +529,22 @@ impl Stream {
                 self.window.consume(len.max(1));
                 match d.result {
                     Ok((n, _)) => self.frame_decoded(n as u64),
-                    Err(_) => self.skipped = self.skipped.saturating_add(1),
+                    Err(_) => {
+                        self.skipped = self.skipped.saturating_add(1);
+                        self.drop_slot();
+                    }
                 }
             }
+        }
+    }
+
+    /// A frame consumed without output (damaged or incompatible) still takes its slot in the
+    /// numbering, so the trim, `tell` and seeks agree with a clean decode (SPEC 6.1, open step 4).
+    fn drop_slot(&mut self) {
+        self.decoded = self.decoded.saturating_add(u64::from(self.spf));
+        self.next = self.decoded.min(self.hi);
+        if self.decoded >= self.hi {
+            self.done = 1;
         }
     }
 
