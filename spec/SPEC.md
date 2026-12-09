@@ -1,10 +1,11 @@
 # MP3Nav-RS specification
 
-Version 0.4, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
-plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1).
+Version 0.5, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 next.
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
+0.5 specifies the stream API (§6.1, §7, §8, §9) for plan 3.
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -248,6 +249,10 @@ mp3nav_frame_dec *mp3nav_frame_init(void *mem, size_t memsize);   /* 0 if mem nu
 void mp3nav_frame_reset(mp3nav_frame_dec *d);                     /* drop reservoir and filter state */
 int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t avail, size_t *used,
                         short *pcm, size_t capacity, mp3nav_frame_info *info);
+int mp3nav_frame_decode_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long stack_words,
+                                mp3nav_frame_dec *d, const unsigned char *in, size_t avail,
+                                size_t *used, short *pcm, size_t capacity,
+                                mp3nav_frame_info *info);   /* plan 3, §6.1 */
 ```
 - **`mp3nav_frame_decode`:**
   - Decodes the first valid frame at or after `in`, skipping junk before it.
@@ -260,11 +265,184 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
   - No look-ahead past the frame is needed.
 - **Starved frames:** frames that reference more reservoir than is held (after init, reset or damage)
   return `BAD`; their main data still enters the reservoir.
-- **Stream API (plan 3):** MP3Nav's `mp3nav_open`/`read`/`seek` family.
-  - Callbacks; ID3v2/ID3v1/APE skip; Xing/Info/LAME gapless trimming and TOC seek.
-  - Duration estimate; window/refill contract; run-on-stack variants.
-  - Specified in detail before plan 3.
 
+### 6.1 Stream API (plan 3; MP3Nav's `mp3nav.h` and `mp3nav_onstack.h`)
+Headers `mp3nav_rs.h` (stream) and `mp3nav_rs_onstack.h` (run-on-stack) declare MP3Nav's stream
+functions with the same names, types and values; `mp3nav_rs_frame.h` includes `mp3nav_rs_onstack.h`
+and adds `mp3nav_frame_decode_onstack`.
+```c
+#define MP3NAV_MAX_FRAME      1152   /* most samples per channel in one frame */
+#define MP3NAV_MIN_WINDOW     4096   /* input window bytes */
+#define MP3NAV_DEFAULT_WINDOW 8192
+typedef enum { MP3NAV_OK = 0, MP3NAV_ERR_FORMAT = -1, MP3NAV_ERR_UNSUP = -2,
+               MP3NAV_ERR_DECODE = -3, MP3NAV_ERR_ARG = -4 } mp3nav_result;
+typedef struct {
+   size_t (*read)(void *ptr, size_t size, size_t nmemb, void *datasource);
+   int    (*seek)(void *datasource, long long offset, int whence); /* SEEK_SET 0, SEEK_END 2; 0 = ok */
+   int    (*close)(void *datasource);                             /* never called */
+   long   (*tell)(void *datasource);                              /* -1 = failure */
+} mp3nav_callbacks;
+typedef struct mp3nav_stream mp3nav_stream;
+size_t mp3nav_memsize(size_t window);
+mp3nav_result mp3nav_open(mp3nav_stream **out, void *mem, size_t memsize,
+                          void *datasource, const mp3nav_callbacks *cb);
+mp3nav_result mp3nav_open_memory(mp3nav_stream **out, void *mem, size_t memsize,
+                                 const void *data, size_t len);
+int  mp3nav_read(mp3nav_stream *s, short *pcm, int capacity);
+int  mp3nav_channels(const mp3nav_stream *s);
+long mp3nav_rate(const mp3nav_stream *s);
+long long mp3nav_duration(const mp3nav_stream *s);
+int  mp3nav_duration_exact(const mp3nav_stream *s);
+int  mp3nav_seek(mp3nav_stream *s, long long sample);
+long long mp3nav_tell(const mp3nav_stream *s);
+unsigned long mp3nav_skipped_frames(const mp3nav_stream *s);
+void mp3nav_close(mp3nav_stream *s);
+/* mp3nav_rs_onstack.h */
+#define MP3NAV_ONSTACK_WORDS 1024u   /* 4 KB: twice the interim T7 gate */
+typedef void (*mp3nav_job_fn)(void *arg);
+typedef void (*mp3nav_run_on_stack_fn)(mp3nav_job_fn fn, void *arg,
+                                       void *stack_base, unsigned long stack_words);
+mp3nav_result mp3nav_open_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long stack_words,
+                                  mp3nav_stream **out, void *mem, size_t memsize,
+                                  void *datasource, const mp3nav_callbacks *cb);
+int mp3nav_read_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long stack_words,
+                        mp3nav_stream *s, short *pcm, int capacity);
+int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long stack_words,
+                        mp3nav_stream *s, long long sample);
+```
+- **Memory:**
+  - `mp3nav_memsize(w)` = the fixed part + max(w, `MIN_WINDOW`), rounded up to a multiple of 8.
+  - The fixed part (the frame decoder, a one-frame PCM buffer and the stream fields) is at most
+    30,112 bytes (MP3Nav's), so `mp3nav_memsize(MP3NAV_DEFAULT_WINDOW)` ≤ 38,312.
+  - Every byte of a stream's state lives in `mem`, so any number of streams can be open at once.
+  - The memory beyond the fixed part is the input window.
+- **Arguments:**
+  - `open` returns `ERR_ARG` when `out`, `mem`, `cb` or `cb->read` is null, `mem` is not 8-aligned,
+    or `memsize` < `mp3nav_memsize(MIN_WINDOW)`. `open_memory` does the same, and also rejects a
+    null `data` with `len` > 0. `*out` is written only on `OK`.
+  - With a null stream:
+    - `read` and `seek` return `ERR_ARG`;
+    - `channels` and `rate` return 0, `duration` returns −1 and `duration_exact` 0;
+    - `tell` and `skipped_frames` return 0;
+    - `close` does nothing.
+  - `read` returns `ERR_ARG` for a null `pcm` or a `capacity` < 1.
+  - After any call returns `ERR_DECODE`, `read` and `seek` keep returning it.
+- **Source:**
+  - The read callback is called as `read(buf, 1, n, datasource)`. It returns the bytes delivered,
+    which may be fewer than `n`; 0 means end of input.
+  - **Seekable source:** `seek` and `tell` are both non-null, and at open `tell` succeeds and
+    `seek(0, SEEK_END)`, `tell` and a seek back succeed. Offsets in this section are relative to the
+    position `tell` gave at open. The file length is measured, and the source is put back.
+  - **Forward-only source:** any other source. It has no length, and `seek` returns `ERR_UNSUP`. A
+    seek or tell callback that fails after open is a source failure (`ERR_DECODE`).
+  - `open_memory` is a seekable source of length `len`, read through the window like the callbacks.
+  - **Output does not depend on how the input arrives.** The PCM and sample counts are the same:
+    - for every window size;
+    - for every way the read callback splits the data (1 byte at a time, ragged);
+    - for callbacks and memory.
+    A forward-only source differs only where this section says so.
+- **Open:**
+  1. **ID3v2 tags at the start** are skipped, any number in a row.
+     - A tag is `ID3`, a version byte 2–4, a revision byte, a flags byte, then four size bytes each
+       below 0x80 (syncsafe).
+     - The tag spans 10 + size bytes, plus 10 more when flag 0x10 (footer) is set.
+     - A seekable source skips it by seek; a forward-only one reads and discards it.
+     - Anything else is not a tag.
+  2. **Audio range (seekable):** the file without an ID3v1 tag and an APEv2 tag at its end.
+     - The ID3v1 tag is `TAG` at length − 128.
+     - The APEv2 tag ends at the end of the file or just before an ID3v1 tag. It has the 32-byte
+       footer `APETAGEX`, with the tag size (LE u32 at footer + 12; it counts the items and the
+       footer) and the flags (LE u32 at footer + 20; bit 31 means a 32-byte header precedes it).
+     - A tag is excluded only when it lies after the first frame.
+     - No byte past the audio range is decoded.
+     - On a forward-only source the range runs to the end of input.
+  3. **First frame:** the first offset after the tags, within 65,536 bytes, where a valid header (§4.1)
+     starts and is **confirmed**.
+     - Confirmed: the next non-zero byte after the frame starts a header compatible with it. When
+       only zero bytes remain before the end of the audio range (or of the input), the frame is also
+       confirmed.
+     - Compatible: the same version, layer, sample rate and channel count.
+     - No confirmed frame → `ERR_FORMAT`.
+     - `channels` and `rate` come from this frame.
+  4. **Xing/Info tag:** a Layer III first frame is a tag frame when it holds `Xing` or `Info` at byte
+     4 + side_info_len. That is the offset without CRC, checked first, because LAME writes the tag
+     there even in protected frames. For a protected frame, byte 6 + side_info_len is checked next.
+     - **Fields:** after the 4-byte id come the flags (BE u32), then the frame count F (flag 1, BE u32),
+       the byte count B (flag 2, BE u32; it counts the tag frame), the TOC (flag 4, 100 bytes) and a
+       quality word (flag 8, 4 bytes).
+     - **LAME extension:** if the next 4 bytes are `LAME`, `Lavf` or `Lavc`, the encoder delay D is
+       the 12 bits at extension + 21 and the padding P the next 12 bits.
+     - A field that does not fit in the frame is absent; F = 0 is absent.
+     - The tag frame is not played.
+     - The first audio frame is the frame after the tag frame, or the first frame when there is no
+       tag. Decoded samples are numbered from 0 at its first sample.
+  5. **Joined files (seekable, F and B present):** if a valid header starts at (tag frame offset + B)
+     and that offset is inside the audio range, the tag describes only the first part. The stream is
+     then *joined*: there is no end trim, the duration is estimated, and `duration_exact` is 0.
+     - A forward-only source cannot check this; it plays to the tag's length.
+  6. **Bitrate scan (seekable):** walk at most 64 frames from the first audio frame, frame by frame
+     (by frame length), stopping at the first offset that holds no compatible header.
+     - The mean bitrate is the mean of their bitrates.
+     - The stream is **CBR** when all of them have one bitrate and the tag (if any) is `Info`.
+     - The stream is then put back at the first audio frame.
+- **Read:**
+  - Frames are decoded in order, by the §4 frame decoder, from the window.
+  - Each `read` returns samples of at most one frame, up to `capacity`. The rest of a frame comes
+    out in the next calls. A call may decode or drop several frames before it has samples to return.
+  - **Skipped and counted in `skipped_frames`:**
+    - frames the frame decoder returns `BAD`;
+    - frames not compatible with the first frame (not decoded; the bit reservoir is dropped, as for
+      other junk);
+    - a frame cut off by the end of the input or of the audio range.
+  - **Not counted:** the tag frame, and the frames dropped during a seek's pre-roll.
+  - **After junk:** when a non-zero byte has been skipped, the next frame must be confirmed as at
+    open. Otherwise its first byte is junk and the search goes on.
+  - **Gapless trim:** with F and the LAME extension, the output is decoded samples
+    [D + 529, F × spf + 529 − P). spf is the samples per frame.
+    - The upper bound applies only when the stream is not joined, and it is capped at what decodes.
+    - Without the extension, every decoded sample is output.
+  - `read` returns 0 at the end of the output (or of the input) and on every later call, unless a
+    seek repositions the stream.
+- **Duration** (in output samples):
+  - **Exact** (`duration_exact` = 1), when F is present and the stream is not joined:
+    - with the extension: min(F × spf, F × spf + 529 − P) − (D + 529), at least 0;
+    - without it: F × spf.
+  - **Estimated** (seekable source otherwise): ⌊(audio range end − first audio frame offset) × 8 ×
+    rate ÷ mean bitrate⌋, minus D + 529 when the extension is present, at least 0.
+  - **Otherwise −1.**
+- **Seek** (sample = output position, clamped to [0, duration], or to ≥ 0 when duration is −1):
+  - A forward-only source returns `ERR_UNSUP`. A source failure returns `ERR_DECODE`.
+  - **Seek to 0:** the stream returns to its state just after open, and its output repeats exactly.
+  - **Otherwise:**
+    - The decoded target is t = sample + (D + 529 if the extension is present).
+    - **Byte map from decoded position x:**
+      - For a `Xing` tag with TOC, F and B: percent p = x × 100 ÷ (F × spf), with TOC[100] taken as
+        256. The offset is linear interpolation of TOC[⌊p⌋] and TOC[⌊p⌋ + 1] at p's fraction,
+        × B ÷ 256, from the tag frame offset.
+      - Otherwise: offset = first audio frame + x × mean bitrate ÷ (8 × rate).
+    - **Pre-roll:** start at the first confirmed frame at or after map(max(0, t − 10 × spf)). Take its
+      decoded index k (below), reset the frame decoder, and set the position to k × spf. Then decode
+      and discard frames until the position reaches t. `read` continues from there.
+    - **Landing index k:**
+      - CBR: k = round((frame offset − first audio frame offset) ÷ A), where A = spf × bitrate ÷
+        (8 × rate) is the exact mean frame length.
+      - Otherwise k = round(inverse map(frame offset) ÷ spf).
+    - `tell` after the seek is max(sample, position − (D + 529 if present)).
+  - **Accuracy:**
+    - **CBR:** sample-exact. The output after a seek equals the full decode's output from the
+      target, bit for bit.
+    - **Otherwise:** an estimate. It is within one frame of the target on the fixtures, but that is
+      not guaranteed.
+- **`tell`:** the output position of the next sample `read` returns. It is exact except after a
+  non-CBR seek.
+- **Run on stack:**
+  - The `_onstack` variants pass a job to `ros`, which runs it with sp at
+    (stack_base + 4 × stack_words) & ~7.
+  - Each variant returns what its plain call returns.
+- **Limits:**
+  - T7 applies to every stream call (open, read, seek).
+  - §7's bounded work applies per call: at most 2,000,000 instructions per frame decoded, dropped or
+    scanned, plus 16 per byte skipped or read.
 ## 7. Damaged input
 - **Any byte sequence:**
   - No panic (proven by the link) and no out-of-bounds access (safe Rust).
@@ -298,6 +476,12 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
     consecutive headers.
 - **Corpus:** every file in MP3Nav's `tests/fixtures/{malformed,fuzz,cve}` decodes to the end
   under these rules.
+- **Stream API (§6.1):**
+  - For any bytes, through any window, read pattern, seekability and seek target, `open`, `read` and
+    `seek` never panic, never read out of bounds and always return.
+  - Tag fields that point past the input, Xing fields that make no sense (a huge F, B past the end,
+    a TOC that is not monotonic) and a delay or padding larger than the stream never cause an
+    out-of-bounds read. The output is the decoded samples inside the computed range, possibly none.
 - **Mutation:** deterministic bit-flip mutation of the valid fixtures (fixed seed) never violates
   the above.
 
@@ -311,6 +495,17 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
   `f32le`), as a black box.
   - The decoder's output and FFmpeg's are aligned by cross-correlation (lag within ±4,608).
   - 2,304 samples are dropped at each end, and the reference is clipped to 16-bit range.
+- **Stream checks (§6.1):**
+  - The stream's total samples equal FFmpeg's output length on every valid fixture, every
+    `container/` and `stream/` fixture and the Layer I/II set.
+  - Its PCM equals the frame decoder's output over the same frames, trimmed.
+  - **The three stream cases:**
+    - zero bytes (0, 1 or 2) after every frame of each valid fixture give the clean file's output,
+      sample for sample, with the same `skipped_frames`;
+    - `stream/lame_cbr128_crc.mp3` (Info tag in a CRC-protected frame) gives FFmpeg's length
+      (44,100), exact;
+    - `container/lame_vbr2_joint.mp3` joined to itself gives (2F + 1) × 1152 − (D + 529) samples,
+      `duration_exact` 0, and each copy bit-identical to the single file.
 - **ARM checks:** the Unicorn harness copied from `C:\.Claude_Garmin\scripts\mp3_bench` (our own code,
   relicensed here). It measures instructions per frame, stack (painted), state size and unaligned
   accesses, and tests a Thumb caller.
@@ -320,7 +515,7 @@ int mp3nav_frame_decode(mp3nav_frame_dec *d, const unsigned char *in, size_t ava
 |---|---|---|
 | 1 | Workspace, Layer III frame decoder (MPEG-1/2/2.5), frame C API, host and ARM test tooling | T1, T2, T6 and §7 pass for Layer III; T3–T5 and T7 meet their interim gates |
 | 2 | Layers I and II | T1, T2 and §7 pass on the Layer I/II fixtures |
-| 3 | Stream API (MP3Nav-compatible) | MP3Nav's container and gapless fixtures give the same sample counts; so do the stream cases of MP3Nav's `tests/check_mp3nav_stream.py`: zero bytes between frames, a LAME Info tag in a CRC-protected frame (at the no-CRC offset), and two LAME files joined end to end (both play in full; the duration is not exact) |
+| 3 | Stream API (MP3Nav-compatible, §6.1) | §8's stream checks pass (FFmpeg's sample counts on every valid, container, stream and Layer I/II file; the three stream cases); CBR seeks are sample-exact; all input paths give identical output; on ARM the stream's PCM equals the host's, and T7 and §7 hold for every stream call |
 | 4 | Hardening: fuzz campaign, bounded-work proof, malformed corpus | §7 on 24 h of fuzzing |
 | 5 | Speed and size | T3–T5, T7 and T8 final gates |
 | 6 | Firmware: a v46 build with MP3Nav-RS in place of MP3Nav; tested on the unit | hardware listening test |
