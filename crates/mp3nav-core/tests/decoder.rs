@@ -307,6 +307,96 @@ fn starts_mid_stream_recovers() {
     }
 }
 
+/// The text after `"key":` in `obj`, one flat fixture object of an MP3Nav fixture manifest: up to
+/// the next `,` or `}`, or through the `]` of an array.
+fn manifest_field<'a>(obj: &'a str, key: &str) -> &'a str {
+    let tag = format!("\"{key}\":");
+    let at = obj.find(&tag).unwrap_or_else(|| panic!("manifest: no {key} in {obj}")) + tag.len();
+    let rest = obj[at..].trim_start();
+    let end = match rest.starts_with('[') {
+        true => rest.find(']').unwrap() + 1,
+        false => rest.find([',', '}']).unwrap_or(rest.len()),
+    };
+    rest[..end].trim()
+}
+
+/// Energy of the DFT bins k0..=N/2 of `x` (N = x.len()), the one-sided spectrum numpy's `rfft`
+/// gives.
+fn bins_energy(x: &[f64], k0: usize) -> f64 {
+    let n = x.len();
+    let tab: Vec<(f64, f64)> = (0..n)
+        .map(|i| (std::f64::consts::TAU * i as f64 / n as f64).sin_cos())
+        .collect();
+    (k0..=n / 2)
+        .map(|k| {
+            let (mut re, mut im, mut idx) = (0.0, 0.0, 0);
+            for &v in x {
+                let (s, c) = tab[idx];
+                re += v * c;
+                im += v * s;
+                idx += k;
+                if idx >= n {
+                    idx -= n;
+                }
+            }
+            re * re + im * im
+        })
+        .sum()
+}
+
+/// SPEC 4.2 top-band rule (R10, R10a), LSF intensity stereo (the right channel's scalefactors,
+/// read through `read_lsf`'s intensity variant) and mixed blocks, end to end through `Decoder`:
+/// MP3Nav's `is_topband` fixtures code the band below the top band (long 21, short 12) with
+/// intensity stereo, legal, illegal or below the bound; the top band must follow it. Each file
+/// decodes in full, and the right/left energy of the decoded PCM above the top band's first line
+/// lies in the manifest's `r_over_l_energy` range (0 when the top band is plain stereo with an
+/// empty right channel or MPEG-1 position 6; 2^-7 for LSF position 14 with intensity_scale 1).
+#[test]
+fn intensity_top_band_end_to_end() {
+    let dir = fixtures().join("is_topband");
+    let manifest = String::from_utf8(read(dir.join("manifest.json"))).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("is_topband readable")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter_map(|n| n.strip_suffix(".mp3").map(String::from))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 11, "{names:?}");
+    assert_eq!(manifest.matches("\"r_over_l_energy\"").count(), names.len());
+    for name in &names {
+        let at = manifest.find(&format!("\"{name}\": {{")).unwrap_or_else(|| panic!("{name}"));
+        let obj = &manifest[at..at + manifest[at..].find('}').unwrap()];
+        let run = decode_run(&mut boxed(), &read(dir.join(format!("{name}.mp3"))));
+        let frames: usize = manifest_field(obj, "frames").parse().unwrap();
+        let ok = run.frames.iter().filter(|(_, r)| r.as_ref().is_ok_and(|(_, i)| i.channels == 2));
+        assert_eq!((ok.count(), run.frames.len()), (frames, frames), "{name}");
+        // First line of the top band: long band 21, short band 12 (ISO/IEC 11172-3 Table B.8,
+        // 13818-3 Table B.2); for a mixed block the short one. Line l of 576 (192 per window)
+        // is at l / 1152 (l / 384) of the sample rate, so it is DFT bin l N / 1152 (l N / 384).
+        let short = manifest_field(obj, "block") != "\"long\"";
+        let line = match (manifest_field(obj, "layer3"), short) {
+            ("\"mpeg1 44.1 kHz\"", false) => 418,
+            ("\"mpeg1 44.1 kHz\"", true) => 136,
+            ("\"lsf 22.05 kHz\"", false) => 522,
+            ("\"lsf 22.05 kHz\"", true) => 174,
+            (other, _) => panic!("{name}: {other}"),
+        };
+        let (l, r): (Vec<f64>, Vec<f64>) =
+            run.pcm.chunks(2).map(|s| (s[0] as f64, s[1] as f64)).unzip();
+        let k0 = (line * l.len()).div_ceil(if short { 384 } else { 1152 });
+        let (el, er) = (bins_energy(&l, k0), bins_energy(&r, k0));
+        let range = manifest_field(obj, "r_over_l_energy");
+        let (lo, hi) = range.trim_matches(['[', ']']).split_once(',').unwrap();
+        let (lo, hi): (f64, f64) = (lo.trim().parse().unwrap(), hi.trim().parse().unwrap());
+        // The left channel carries the top band's signal (Parseval: the one-sided bins hold
+        // half of N times the energy).
+        let share = 2.0 * el / (l.len() as f64 * l.iter().map(|v| v * v).sum::<f64>());
+        println!("{name}: top band R/L {:.5} in [{lo}, {hi}], {share:.3} of L's energy", er / el);
+        assert!(share > 0.5, "{name}: the top band holds {share:.3} of the left channel");
+        assert!((lo..=hi).contains(&(er / el)), "{name}: R/L {} not in [{lo}, {hi}]", er / el);
+    }
+}
+
 /// Ruling R26: a protected frame whose CRC fails is still decoded and returned `Ok`, with
 /// `crc_ok = Some(false)`; the caller decides.
 #[test]
