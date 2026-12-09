@@ -13,9 +13,10 @@ extern "C" {
 #endif
 
 typedef struct mp3nav_frame_dec mp3nav_frame_dec;
+/* layer: 1, 2 or 3. version: 0 = MPEG-1, 1 = MPEG-2, 2 = MPEG-2.5 (see the Rust FrameInfo). */
 typedef struct { int channels; long rate; unsigned long bitrate; int layer; int version; } mp3nav_frame_info;
 #define MP3NAV_FRAME_TRUNCATED (-1)  /* no whole frame in avail; *used = bytes before it */
-#define MP3NAV_FRAME_BAD       (-2)  /* damaged, unsupported or reservoir-starved frame dropped */
+#define MP3NAV_FRAME_BAD       (-2)  /* damaged, unsupported or reservoir-starved frame dropped (Layers I-III) */
 #define MP3NAV_FRAME_SMALLBUF  (-3)  /* decoded, but capacity too small; dropped */
 #define MP3NAV_FRAME_ARG       (-4)  /* bad argument */
 size_t mp3nav_frame_memsize(void);

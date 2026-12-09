@@ -1,4 +1,4 @@
-r"""ARM1176 gates of plan 1 (SPEC 1, 3, 7) from the run_bench.py results in RESULTS_DIR.
+r"""ARM1176 gates of plans 1 and 2 (SPEC 1, 3, 7) from the run_bench.py results in RESULTS_DIR.
 
 RESULTS_DIR is build_arm.py's OUT (built with --thumb-harness). Besides manifest.json it must hold
 these run_bench.py outputs, for V = O3 and s (variant mp3nav_rs_V):
@@ -7,12 +7,18 @@ these run_bench.py outputs, for V = O3 and s (variant mp3nav_rs_V):
                     the two music files
   r_V_check.json    --check on valid/m1_cbr128_stereo_tone.mp3 and valid/m2_cbr64_22k_mono_sweep.mp3
   r_damaged.json (O3), r_s_damaged.json: malformed/*.mp3, fuzz/*.mp3 and cve/*.mp3
+  r_V_l12.json      the Layer I/II set of tools/precision.py (run it first, it writes target/l12):
+                    $F/valid/l2_*.mp3, target/l12/gen/*.mp[12] and target/l12/twolame/*.mp2
+  r_V_l12_check.json  --check on the same files (the first 4096 B of each; for 0 unaligned accesses)
 For V = O3 (bash; F = MP3NAV_FIXTURES, M = MP3NAV_MUSIC; for s, the last file is r_s_damaged.json):
   R="python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V"
   $R target/arm/r_$V.json $F/valid/m1_*.mp3 $F/valid/m2_*.mp3 $F/valid/m25_*.mp3 $F/container/*.mp3 \
      $M/music_128k_stereo.mp3 $M/music_320k_stereo.mp3
   $R target/arm/r_${V}_check.json $F/valid/m1_cbr128_stereo_tone.mp3 $F/valid/m2_cbr64_22k_mono_sweep.mp3 --check
   $R target/arm/r_damaged.json $F/malformed/*.mp3 $F/fuzz/*.mp3 $F/cve/*.mp3
+  L="$F/valid/l2_*.mp3 target/l12/gen/*.mp[12] target/l12/twolame/*.mp2"
+  $R target/arm/r_${V}_l12.json $L
+  $R target/arm/r_${V}_l12_check.json $L --check
 
 Gates (plan 1 interim values of SPEC 1):
   T1, T2   RMS <= 0.31 LSB and max <= 2 LSB against FFmpeg on every file of r_V.json
@@ -27,6 +33,10 @@ Gates (plan 1 interim values of SPEC 1):
            run must complete; a PCM mismatch against FFmpeg is noted, not gated)
   PCM      the ARM PCM equals the host decode_raw PCM on every file of r_V.json (emulated again
            here: run_bench.py keeps no PCM)
+  Layer I/II (plan 2; no MPEG-2.5 skip, every file is gated; SPEC has no Layer I/II speed target)
+           every file decoded, T1 and T2 as above, count and 0 unaligned accesses on the --check
+           run, the ARM PCM equal to the host decode_raw PCM, and T6 and T7 over these runs too.
+           Reported: M instr per audio second of the worst file, and the worst single frame.
   Thumb    the PCM of <variant>_thumb (bench_main.c and the adapter built -mthumb) equals the
            ARM harness's on the 2 check files
 Each gate counts its files or runs as n/N. N comes from the fixtures found (MP3NAV_FIXTURES, see
@@ -46,8 +56,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 MUSIC = ('music_128k_stereo.mp3', 'music_320k_stereo.mp3')
 CHECK = ('m1_cbr128_stereo_tone.mp3', 'm2_cbr64_22k_mono_sweep.mp3')
-RUNS = {'mp3nav_rs_O3': ('r_O3.json', 'r_O3_check.json', 'r_damaged.json'),
-        'mp3nav_rs_s': ('r_s.json', 'r_s_check.json', 'r_s_damaged.json')}
+RUNS = {'mp3nav_rs_O3': ('r_O3.json', 'r_O3_check.json', 'r_damaged.json', 'r_O3_l12.json', 'r_O3_l12_check.json'),
+        'mp3nav_rs_s': ('r_s.json', 'r_s_check.json', 'r_s_damaged.json', 'r_s_l12.json', 'r_s_l12_check.json')}
 GATED = 'mp3nav_rs_O3'
 RMS_GATE, MAX_GATE, T3, T4, T5, T6, T7 = 0.31, 2.0, 23.8, 28.2, 33.8, 24_576, 2_048
 WORK_BASE, WORK_PER_BYTE = 2_000_000, 16
@@ -136,6 +146,39 @@ def check_runs(g, v, files):
         g.gate(f'check {v} unaligned', len(r['unaligned']), '0', not r['unaligned'], f'{n} {r["unaligned"][:3]}')
 
 
+def l12_gates(g, v, files, check, names):
+    """Layer I/II set: decoded, T1/T2, 0 unaligned accesses on the --check run; speed is reported."""
+    bad = decoded(files, names)
+    g.gate(f'L12 {v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad, ' '.join(bad))
+    ok = [n for n in names if n not in bad]
+    count = f'{len(ok)}/{len(names)} files'
+    if not ok:
+        for t in ('T1', 'T2'):
+            g.gate(f'{t} L12 {v}', 'none', 'all', False, f'{count}: no decoded file')
+    else:
+        noref = [n for n in ok if 'rms_lsb' not in files[n]]
+        rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1))
+        mx = max(ok, key=lambda n: files[n].get('max_lsb', -1))
+        g.gate(f'T1 L12 {v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
+               not noref and files[rms]['rms_lsb'] <= RMS_GATE,
+               f'{rms}; {count}' + (f'; no reference: {noref}' if noref else ''))
+        g.gate(f'T2 L12 {v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
+               not noref and files[mx]['max_lsb'] <= MAX_GATE, f'{mx}; {count}')
+        avg = max(ok, key=lambda n: files[n]['mips_avg'] or 0)
+        peak = max(ok, key=lambda n: files[n]['mips_peak'])
+        g.info(f'L12 {v} M instr/s (worst)', f'{files[avg]["mips_avg"]:.2f}', f'{avg}; {count}')
+        g.info(f'L12 {v} worst frame', f'{files[peak]["mips_peak"]:.2f}', f'{peak}; {count}')
+    cbad = decoded(check, names)
+    g.gate(f'check L12 {v} runs', f'{len(names) - len(cbad)}/{len(names)}', 'all', names and not cbad, ' '.join(cbad))
+    cok = [n for n in names if n not in cbad]
+    dirty = [n for n in cok if check[n]['unaligned']]
+    mismatch = [n for n in cok if check[n].get('count_match') is not True]
+    g.gate(f'check L12 {v} unaligned', sum(len(check[n]['unaligned']) for n in cok), '0',
+           names and not cbad and not dirty, ' '.join(dirty))
+    g.gate(f'check L12 {v} count', f'{len(cok) - len(mismatch)}/{len(names)}', 'equal',
+           names and not cbad and not mismatch, ' '.join(mismatch))
+
+
 def bounded_work(g, v, files, names, empty):
     # A damaged file's run counts when it completed; a mismatch against the FFmpeg reference
     # ('error' next to the run's fields, e.g. a Layer II file plan 1 drops) is only noted. `empty`:
@@ -167,16 +210,23 @@ def main():
     valid = precision.files()
     corpus = {d: sorted((precision.FIXTURES / d).glob('*.mp3')) for d in ('malformed', 'fuzz', 'cve')}
     damaged = sorted(p for ps in corpus.values() for p in ps)
+    l12 = sorted((precision.FIXTURES / 'valid').glob('l2_*.mp3')) + sorted(
+        p for pat in ('gen/*.mp[12]', 'twolame/*.mp2') for p in (precision.L12).glob(pat))
+    l12_names = [p.name for p in l12]
+    dup = sorted({n for n in l12_names if l12_names.count(n) > 1})
     empty = [d for d, ps in corpus.items() if not ps]
     g = Gates('--require-music' in sys.argv)
     tc = manifest.get('toolchain')
     print(f'toolchain: {tc["rustc"][0]} (commit-date {tc["nightly"]}, pinned {tc["pinned_nightly"]}); {tc["gcc"]}'
           if tc else 'toolchain: not recorded in manifest.json')
     print(f'{"gate":30s} {"value":>16} {"limit":>12}')
-    for v, (main_json, check_json, damaged_json) in RUNS.items():
+    for v, (main_json, check_json, damaged_json, l12_json, l12_check_json) in RUNS.items():
         files = load(g, out / main_json)
         speed_and_precision(g, v, files, [p.name for p in valid])
-        runs = [files, load(g, out / check_json), load(g, out / damaged_json)]
+        l12_files, l12_check = load(g, out / l12_json), load(g, out / l12_check_json)
+        g.gate(f'L12 {v} unique names', len(dup), '0', not dup, ' '.join(dup))
+        l12_gates(g, v, l12_files, l12_check, l12_names)
+        runs = [files, load(g, out / check_json), load(g, out / damaged_json), l12_files, l12_check]
         check_runs(g, v, runs[1])
         bounded_work(g, v, runs[2], [p.name for p in damaged], empty)
         rs = [r for f in runs for r in f.values()]
@@ -200,19 +250,20 @@ def main():
             if v not in manifest:
                 g.gate(f'PCM {v} = host', 'not built', 'all', False)
                 continue
-            diff = []
-            for p in valid:
-                if not p.is_file():
-                    diff.append(p.name)
-                    continue
-                subprocess.run([str(exe), str(p), str(raw)], capture_output=True, check=True)
-                host = np.fromfile(raw, dtype='<i2')
-                r = run_bench.run(manifest[v], p.read_bytes())
-                arm[v, p.name] = r.get('pcm')
-                if r.get('pcm') is None or r['rc'] != 0 or not np.array_equal(r['pcm'], host):
-                    diff.append(p.name)
-            g.gate(f'PCM {v} = host', f'{len(valid) - len(diff)}/{len(valid)}', 'all', valid and not diff,
-                   ' '.join(diff))
+            for label, paths in (('', valid), ('L12 ', l12)):
+                diff = []
+                for p in paths:
+                    if not p.is_file():
+                        diff.append(p.name)
+                        continue
+                    subprocess.run([str(exe), str(p), str(raw)], capture_output=True, check=True)
+                    host = np.fromfile(raw, dtype='<i2')
+                    r = run_bench.run(manifest[v], p.read_bytes())
+                    arm[v, p.name] = r.get('pcm')
+                    if r.get('pcm') is None or r['rc'] != 0 or not np.array_equal(r['pcm'], host):
+                        diff.append(p.name)
+                g.gate(f'PCM {label}{v} = host', f'{len(paths) - len(diff)}/{len(paths)}', 'all', paths and not diff,
+                       ' '.join(diff))
 
     for v in RUNS:
         t = v + '_thumb'

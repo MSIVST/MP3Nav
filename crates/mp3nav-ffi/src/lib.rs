@@ -285,4 +285,39 @@ mod tests {
         assert!(frames > 50, "{frames} frames");
         unsafe { mp3nav_frame_reset(d) };
     }
+
+    /// Layer II frames decode through the C API, with `layer` 2 and `version` 0 (MPEG-1) in the info.
+    #[test]
+    fn c_api_decodes_layer2() {
+        let data = fixture("l2_m1_192_stereo_sweep.mp3");
+        let mut m = memory();
+        let d = unsafe { mp3nav_frame_init(m.as_mut_ptr().cast(), MEMSIZE) };
+        let mut pcm = vec![0i16; 2 * 1152];
+        let (mut pos, mut frames) = (0, 0);
+        while pos < data.len() {
+            let (mut used, mut info) = (0usize, mp3nav_frame_info::default());
+            let n = unsafe {
+                mp3nav_frame_decode(
+                    d,
+                    data[pos..].as_ptr(),
+                    data.len() - pos,
+                    &mut used,
+                    pcm.as_mut_ptr(),
+                    pcm.len(),
+                    &mut info,
+                )
+            };
+            if n == MP3NAV_FRAME_TRUNCATED {
+                break;
+            }
+            assert_eq!(n, 1152, "frame at {pos}");
+            assert_eq!(
+                (info.layer, info.version, info.channels, info.rate, info.bitrate),
+                (2, 0, 2, 44_100, 192_000)
+            );
+            pos += used;
+            frames += 1;
+        }
+        assert!(frames > 50, "{frames} frames");
+    }
 }

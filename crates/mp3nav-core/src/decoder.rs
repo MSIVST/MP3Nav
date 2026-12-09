@@ -82,6 +82,8 @@ pub struct Decoder {
     /// Scalefactors of each channel of the current granule (MPEG-1 granule 1 reuses granule 0's
     /// through scfsi; stereo takes the right channel's).
     sf: [Scalefactors; 2],
+    /// Layers I and II: allocation and scalefactor indices of the current frame.
+    side: Side,
 }
 
 /// SPEC T6: decoder state of one stream.
@@ -101,6 +103,7 @@ impl Decoder {
             synth: [Synth::new(), Synth::new()],
             work: [0; 576],
             sf: [Scalefactors::default(); 2],
+            side: Side::default(),
         }
     }
 
@@ -143,8 +146,21 @@ impl Decoder {
         pcm: &mut [i16],
     ) -> Result<(usize, FrameInfo), DecodeError> {
         if h.layer != Layer::III {
-            return self.frame_l12(frame, h, pcm);
+            self.frame_l12(frame, h, pcm)
+        } else {
+            self.frame_l3(frame, h, pcm)
         }
+    }
+
+    /// A Layer III frame. Not inlined, so that its frame and the Layer I/II path's do not add up
+    /// on the stack (SPEC T7).
+    #[inline(never)]
+    fn frame_l3(
+        &mut self,
+        frame: &[u8],
+        h: &Header,
+        pcm: &mut [i16],
+    ) -> Result<(usize, FrameInfo), DecodeError> {
         let side_at = if h.protected { 6 } else { 4 };
         let main_at = side_at + h.side_info_len();
         let (Some(side), Some(main)) = (frame.get(side_at..main_at), frame.get(main_at..)) else {
@@ -173,7 +189,7 @@ impl Decoder {
         if pcm.len() < samples * nch {
             return Err(DecodeError::SmallBuffer);
         }
-        let Decoder { reservoir, xr, overlap, synth, work, sf } = self;
+        let Decoder { reservoir, xr, overlap, synth, work, sf, .. } = self;
         let Some(data) = reservoir.bytes().get(range) else {
             return Err(DecodeError::Bad);
         };
@@ -230,8 +246,8 @@ impl Decoder {
     /// A Layer I or II frame (SPEC 4.3, 7): 12 granules of 1 (Layer I) or 3 (Layer II) slots of
     /// subband samples each, straight into the synthesis.
     ///
-    /// Not inlined, so that `Side` (320 bytes) stays out of the Layer III path's stack frame
-    /// (SPEC T7; see `Synth::slot`).
+    /// Not inlined, so that its frame stays out of the Layer III path's (SPEC T7; see
+    /// `Synth::slot`).
     #[inline(never)]
     fn frame_l12(
         &mut self,
@@ -241,20 +257,19 @@ impl Decoder {
     ) -> Result<(usize, FrameInfo), DecodeError> {
         // No Layer III main data: drop the reservoir, decoded or dropped (SPEC 7, ledger R31).
         self.reservoir.reset();
-        let mut side = Side::default();
-        let Ok(parsed) = l12::parse(frame, h, &mut side) else {
+        let Ok(parsed) = l12::parse(frame, h, &mut self.side) else {
             return Err(DecodeError::Bad);
         };
         let (nch, samples) = (h.channels(), h.samples_per_frame());
         if pcm.len() < samples * nch {
             return Err(DecodeError::SmallBuffer);
         }
-        let Decoder { overlap, synth, work, .. } = self;
+        let Decoder { overlap, synth, work, side, .. } = self;
         let (out, _) = work.as_chunks_mut::<32>();
         // Slots decoded so far: slot t of channel ch starts at PCM sample t * 32 * nch + ch.
         let mut t = 0;
         for g in 0..12 {
-            let slots = l12::granule(frame, h, &side, &parsed, g, out);
+            let slots = l12::granule(frame, h, side, &parsed, g, out);
             let chans = out.chunks_exact(3).zip(synth.iter_mut());
             for (ch, (ch_out, syn)) in chans.enumerate().take(nch) {
                 for (k, s) in ch_out.iter().enumerate().take(slots) {
