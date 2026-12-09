@@ -269,7 +269,8 @@ int mp3nav_frame_decode_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigne
 ### 6.1 Stream API (plan 3; MP3Nav's `mp3nav.h` and `mp3nav_onstack.h`)
 Headers `mp3nav_rs.h` (stream) and `mp3nav_rs_onstack.h` (run-on-stack) declare MP3Nav's stream
 functions with the same names, types and values; `mp3nav_rs_frame.h` includes `mp3nav_rs_onstack.h`
-and adds `mp3nav_frame_decode_onstack`.
+and adds `mp3nav_frame_decode_onstack`. The one deliberate difference is `MP3NAV_ONSTACK_WORDS`:
+1024 here (twice the T7 gate), 4096 in MP3Nav. A region sized by MP3Nav's value still works.
 ```c
 #define MP3NAV_MAX_FRAME      1152   /* most samples per channel in one frame */
 #define MP3NAV_MIN_WINDOW     4096   /* input window bytes */
