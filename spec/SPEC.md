@@ -362,6 +362,8 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
        frame is also confirmed when only zero bytes follow it before the end of the audio range (or
        of the input), or before the end of a full window.
      - Compatible: the same version, layer, sample rate and channel count.
+     - A candidate whose frame is not wholly in the input cannot be confirmed. The search limit
+       counts whole headers: one that starts within the 65,536 bytes but ends past them is outside.
      - No confirmed frame → `ERR_FORMAT`.
      - `channels` and `rate` come from this frame.
   4. **Xing/Info tag:** a Layer III first frame is a tag frame when it holds `Xing` or `Info` at byte
@@ -397,9 +399,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
   - **Not counted:** the tag frame, and the frames dropped during a seek's pre-roll.
   - **After junk:** when a non-zero byte has been skipped, the next frame must be confirmed as at
     open. Otherwise its first byte is junk and the search goes on.
-  - **Gapless trim:** with F and the LAME extension, the output is decoded samples
-    [D + 529, F × spf + 529 − P). spf is the samples per frame.
-    - The upper bound applies only when the stream is not joined, and it is capped at what decodes.
+  - **Gapless trim:** with the LAME extension, the output starts at decoded sample D + 529.
+    - With F as well, it ends before decoded sample F × spf + 529 − P (spf is the samples per
+      frame). That end bound applies only when the stream is not joined, and it is capped at what
+      decodes.
     - Without the extension, every decoded sample is output.
   - `read` returns 0 at the end of the output (or of the input) and on every later call, unless a
     seek repositions the stream.
