@@ -97,23 +97,35 @@ def decoded(files, names):
             or files[n].get('rc') != 0]
 
 
-def speed_and_precision(g, v, files, names):
+def precision_gates(g, prefix, v, files, names):
+    """Files decoded, T1 and T2 over `names` of one run, labelled with `prefix` ('' or 'L12 ').
+    Returns (the decoded names, 'n/N files'); no decoded name fails T1 and T2."""
     bad = decoded(files, names)
-    g.gate(f'{v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad, ' '.join(bad))
+    g.gate(f'{prefix}{v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad,
+           ' '.join(bad))
     ok = [n for n in names if n not in bad]
     count = f'{len(ok)}/{len(names)} files'
     if not ok:
-        for t in ('T1', 'T2') + (('T5',) if v == GATED else ()):
-            g.gate(f'{t} {v}', 'none', 'all', False, f'{count}: no decoded file')
-        return
+        for t in ('T1', 'T2'):
+            g.gate(f'{t} {prefix}{v}', 'none', 'all', False, f'{count}: no decoded file')
+        return ok, count
     noref = [n for n in ok if 'rms_lsb' not in files[n]]
     rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1))
     mx = max(ok, key=lambda n: files[n].get('max_lsb', -1))
-    g.gate(f'T1 {v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
+    g.gate(f'T1 {prefix}{v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
            not noref and files[rms]['rms_lsb'] <= RMS_GATE,
            f'{rms}; {count}' + (f'; no reference: {noref}' if noref else ''))
-    g.gate(f'T2 {v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
+    g.gate(f'T2 {prefix}{v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
            not noref and files[mx]['max_lsb'] <= MAX_GATE, f'{mx}; {count}')
+    return ok, count
+
+
+def speed_and_precision(g, v, files, names):
+    ok, count = precision_gates(g, '', v, files, names)
+    if not ok:
+        if v == GATED:
+            g.gate(f'T5 {v}', 'none', 'all', False, f'{count}: no decoded file')
+        return
     for t, name, limit in (('T3', MUSIC[0], T3), ('T4', MUSIC[1], T4)):
         label, gated = f'{t} {v} M instr/s', v == GATED
         if name not in names and not (gated and g.require_music):
@@ -148,22 +160,8 @@ def check_runs(g, v, files):
 
 def l12_gates(g, v, files, check, names):
     """Layer I/II set: decoded, T1/T2, 0 unaligned accesses on the --check run; speed is reported."""
-    bad = decoded(files, names)
-    g.gate(f'L12 {v} files decoded', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad, ' '.join(bad))
-    ok = [n for n in names if n not in bad]
-    count = f'{len(ok)}/{len(names)} files'
-    if not ok:
-        for t in ('T1', 'T2'):
-            g.gate(f'{t} L12 {v}', 'none', 'all', False, f'{count}: no decoded file')
-    else:
-        noref = [n for n in ok if 'rms_lsb' not in files[n]]
-        rms = max(ok, key=lambda n: files[n].get('rms_lsb', -1))
-        mx = max(ok, key=lambda n: files[n].get('max_lsb', -1))
-        g.gate(f'T1 L12 {v} RMS (LSB)', f'{files[rms].get("rms_lsb", -1):.4f}', f'<= {RMS_GATE}',
-               not noref and files[rms]['rms_lsb'] <= RMS_GATE,
-               f'{rms}; {count}' + (f'; no reference: {noref}' if noref else ''))
-        g.gate(f'T2 L12 {v} max (LSB)', f'{files[mx].get("max_lsb", -1):.2f}', f'<= {MAX_GATE:.0f}',
-               not noref and files[mx]['max_lsb'] <= MAX_GATE, f'{mx}; {count}')
+    ok, count = precision_gates(g, 'L12 ', v, files, names)
+    if ok:
         avg = max(ok, key=lambda n: files[n]['mips_avg'] or 0)
         peak = max(ok, key=lambda n: files[n]['mips_peak'])
         g.info(f'L12 {v} M instr/s (worst)', f'{files[avg]["mips_avg"]:.2f}', f'{avg}; {count}')
