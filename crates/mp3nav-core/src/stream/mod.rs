@@ -60,6 +60,8 @@ pub struct Stream {
     /// Decoded samples before `lo` are not output; from `hi` on neither (`u64::MAX` = no bound).
     lo: u64,
     hi: u64,
+    /// The decoded index output starts at: `lo`, or the target of the last seek.
+    start: u64,
     /// Decoded samples so far, and the decoded index of the next sample `read` returns.
     decoded: u64,
     next: u64,
@@ -93,6 +95,7 @@ impl Default for Stream {
             audio_end: 0,
             lo: 0,
             hi: 0,
+            start: 0,
             decoded: 0,
             next: 0,
             duration: 0,
@@ -196,7 +199,8 @@ impl Stream {
         self.window = Window::default();
         self.xing = Xing::default();
         (self.tag_off, self.audio_start, self.audio_end) = (0, 0, 0);
-        (self.lo, self.hi, self.decoded, self.next, self.duration) = (0, 0, 0, 0, 0);
+        (self.lo, self.hi, self.start, self.decoded, self.next) = (0, 0, 0, 0, 0);
+        self.duration = 0;
         (self.rate, self.spf, self.mean_bitrate, self.skipped) = (0, 0, 0, 0);
         (self.pcm_at, self.pcm_n, self.first) = (0, 0, [0; 4]);
         (self.state, self.channels, self.has_tag, self.cbr) = (CLOSED, 0, 0, 0);
@@ -359,6 +363,7 @@ impl Stream {
         // Gapless trim and duration.
         let x = &self.xing;
         self.lo = skip;
+        self.start = skip;
         self.hi = u64::MAX;
         if frames > 0 && self.joined == 0 {
             let total = frames.saturating_mul(spf);
@@ -552,7 +557,7 @@ impl Stream {
     fn frame_decoded(&mut self, n: u64) {
         let base = self.decoded;
         self.decoded = base.saturating_add(n);
-        let from = self.lo.saturating_sub(base).min(n);
+        let from = self.start.saturating_sub(base).min(n);
         let to = self.hi.saturating_sub(base).min(n).max(from);
         self.pcm_at = from as u32;
         self.pcm_n = to as u32;
@@ -560,6 +565,151 @@ impl Stream {
         if self.decoded >= self.hi {
             self.done = 1;
         }
+    }
+
+    /// Moves to output position `sample` (SPEC 6.1, Seek): clamped to the duration, then
+    /// pre-rolled from the byte map and discarded up to the target. `Unsupported` on a
+    /// forward-only source; a source failure is `Decode` and sticks.
+    #[inline(never)]
+    pub fn seek(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        sample: u64,
+    ) -> Result<(), StreamError> {
+        match self.state {
+            OPEN => {}
+            FAILED => return Err(StreamError::Decode),
+            _ => return Err(StreamError::Arg),
+        }
+        if win.len() < Self::MIN_WINDOW {
+            return Err(StreamError::Arg);
+        }
+        if self.audio_end == 0 {
+            return Err(StreamError::Unsupported);
+        }
+        let r = self.seek_to(win, src, sample);
+        if r.is_err() {
+            self.state = FAILED;
+        }
+        r
+    }
+
+    #[inline(never)]
+    fn seek_to(&mut self, win: &mut [u8], src: &mut dyn Source, sample: u64) -> Result<(), StreamError> {
+        let sample = self.duration().map_or(sample, |d| sample.min(d));
+        self.dec.reset();
+        (self.pcm_at, self.pcm_n, self.done) = (0, 0, 0);
+        if sample == 0 {
+            // Back to the state just after open.
+            if !self.goto(self.audio_start, src) {
+                return Err(StreamError::Decode);
+            }
+            (self.decoded, self.next, self.start, self.skipped) = (0, 0, self.lo, 0);
+            return Ok(());
+        }
+        let spf = u64::from(self.spf).max(1);
+        let t = sample.saturating_add(self.lo);
+        let off = self.map_offset(t.saturating_sub(spf.saturating_mul(10)));
+        if !self.goto(off, src) {
+            return Err(StreamError::Decode);
+        }
+        let counted = self.skipped;
+        self.start = t;
+        match self.locate(win, src, true) {
+            Located::Frame(_) => {
+                self.decoded = self.landing_index(self.window.pos()).saturating_mul(spf);
+                // Pre-roll: whole frames before the one holding t are decoded and dropped.
+                while self.decoded.saturating_add(spf) <= t && self.done == 0 {
+                    self.step(win, src);
+                }
+            }
+            _ => self.done = 1,
+        }
+        // The pre-roll's frames are not counted, nor is any of its output kept.
+        self.skipped = counted;
+        (self.pcm_at, self.pcm_n) = (0, 0);
+        self.next = self.decoded.max(t);
+        Ok(())
+    }
+
+    /// Whether the Xing table maps positions (SPEC 6.1, Seek): a `Xing` tag with a TOC and
+    /// non-zero F and B.
+    fn toc_map(&self) -> bool {
+        let x = &self.xing;
+        self.has_tag != 0 && x.vbr && x.has_toc && x.frames > 0 && x.bytes > 0
+    }
+
+    /// The table entry `i`, with entry 100 (and beyond) taken as 256.
+    fn toc_at(&self, i: usize) -> u64 {
+        self.xing.toc.get(i).map_or(256, |&v| u64::from(v))
+    }
+
+    /// Bytes of the constant bitrate map for `n` decoded samples.
+    fn rate_bytes(&self, n: u64) -> u64 {
+        n.saturating_mul(u64::from(self.mean_bitrate)) / (8 * u64::from(self.rate)).max(1)
+    }
+
+    /// Decoded samples for `n` bytes of the constant bitrate map.
+    fn rate_samples(&self, n: u64) -> u64 {
+        n.saturating_mul(8 * u64::from(self.rate)) / u64::from(self.mean_bitrate).max(1)
+    }
+
+    /// The byte offset of decoded position `x`, clamped to the audio range (SPEC 6.1, Seek).
+    #[inline(never)]
+    fn map_offset(&self, x: u64) -> u64 {
+        let raw = if self.toc_map() {
+            let full = u64::from(self.xing.frames).saturating_mul(u64::from(self.spf)).max(1);
+            let b = u64::from(self.xing.bytes);
+            if x > full {
+                self.tag_off.saturating_add(b).saturating_add(self.rate_bytes(x - full))
+            } else {
+                // Percent p = x * 100 / full, interpolated in 16-bit fixed point.
+                let p100 = x.saturating_mul(100);
+                let i = (p100 / full) as usize;
+                let frac = (p100 % full).saturating_mul(65_536) / full;
+                let (t0, t1) = (self.toc_at(i) as i64, self.toc_at(i + 1) as i64);
+                let fp = (t0 * 65_536 + (t1 - t0) * frac as i64).max(0) as u64;
+                self.tag_off.saturating_add(fp.saturating_mul(b) >> 24)
+            }
+        } else {
+            self.audio_start.saturating_add(self.rate_bytes(x))
+        };
+        raw.max(self.audio_start).min(self.audio_end)
+    }
+
+    /// The frame index of the frame at offset `off` (SPEC 6.1, Seek, landing index).
+    #[inline(never)]
+    fn landing_index(&self, off: u64) -> u64 {
+        let spf = u64::from(self.spf).max(1);
+        if self.cbr != 0 {
+            let num = off.saturating_sub(self.audio_start).saturating_mul(8 * u64::from(self.rate));
+            let den = spf.saturating_mul(u64::from(self.mean_bitrate)).max(1);
+            return num.saturating_add(den / 2) / den;
+        }
+        let x = if self.toc_map() {
+            let full = u64::from(self.xing.frames).saturating_mul(spf).max(1);
+            let b = u64::from(self.xing.bytes);
+            let end = self.tag_off.saturating_add(b);
+            if off >= end {
+                full.saturating_add(self.rate_samples(off - end))
+            } else {
+                // The table position, in 1/256 of B, as 24-bit fixed point; then percent.
+                let v = (off.saturating_sub(self.tag_off) << 24) / b;
+                let mut p_fp = v * 100 / 256;
+                for i in 0..100 {
+                    let (a, c) = (self.toc_at(i) * 65_536, self.toc_at(i + 1) * 65_536);
+                    if v >= a && v < c {
+                        p_fp = i as u64 * 65_536 + (v - a) * 65_536 / (c - a);
+                        break;
+                    }
+                }
+                (p_fp * (full / 100) + p_fp * (full % 100) / 100) >> 16
+            }
+        } else {
+            self.rate_samples(off.saturating_sub(self.audio_start))
+        };
+        x.saturating_add(spf / 2) / spf
     }
 
     pub fn channels(&self) -> u8 {

@@ -17,3 +17,6 @@ overflow-checks = false
 [profile.release-size]
 inherits = "release"
 opt-level = "s"
+
+[profile.dev.package.mp3nav-core]
+opt-level = 2

@@ -289,6 +289,18 @@ pub fn source<'a>(data: &'a [u8], reads: Reads, forward: bool) -> Dyn<'a> {
 
 /// Opens a stream over `data` and reads it to the end with `capacity` samples per channel per call.
 pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capacity: usize) -> Out {
+    stream_seek_all(data, window, reads, forward, capacity, None).0
+}
+
+/// `stream_all`, seeking to `seek` after open when given; also returns the seek's result.
+pub fn stream_seek_all(
+    data: &[u8],
+    window: usize,
+    reads: Reads,
+    forward: bool,
+    capacity: usize,
+    seek: Option<u64>,
+) -> (Out, Result<(), StreamError>) {
     let mut win = vec![0u8; window];
     let mut src = source(data, reads, forward);
     let mut s = Box::new(Stream::default());
@@ -304,7 +316,11 @@ pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capac
         end: Ok(0),
         tell: 0,
     };
+    let mut seeked = Ok(());
     if open.is_ok() {
+        if let Some(t) = seek {
+            seeked = s.seek(&mut win, &mut src, t);
+        }
         let mut buf = vec![0i16; capacity * s.channels() as usize];
         for _ in 0..(data.len() + 16) * 1152 {
             out.end = s.read(&mut win, &mut src, &mut buf);
@@ -319,7 +335,7 @@ pub fn stream_all(data: &[u8], window: usize, reads: Reads, forward: bool, capac
         out.skipped = s.skipped_frames();
         out.tell = s.tell();
     }
-    out
+    (out, seeked)
 }
 
 /// The fixture files of the stream checks: `valid/*.mp3` except `ff_*`, `container/*.mp3` and
@@ -341,4 +357,23 @@ pub fn stream_fixtures() -> Vec<(String, PathBuf)> {
         }
     }
     v
+}
+
+/// Wraps a source whose `seek` works until the shared switch is set, then always fails (a
+/// source that breaks after open).
+pub struct SeekSwitch<S> {
+    pub inner: S,
+    pub broken: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl<S: Source> Source for SeekSwitch<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.inner.read(buf)
+    }
+    fn len(&self) -> Option<u64> {
+        self.inner.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        !self.broken.get() && self.inner.seek(pos)
+    }
 }
