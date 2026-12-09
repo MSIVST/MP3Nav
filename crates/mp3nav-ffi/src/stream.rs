@@ -266,10 +266,12 @@ pub unsafe extern "C" fn mp3nav_open(
     }
     // SAFETY: non-null and aligned, a mp3nav_callbacks (caller contract).
     let cb = unsafe { *cb };
-    // SAFETY: `out` and `mem` are as `prepare` needs (caller contract).
-    let (true, Some(m)) = (cb.read.is_some(), unsafe { prepare(out, mem, memsize) }) else {
+    // Every argument error leaves `mem` untouched, so `read` is checked before `prepare` zeroes it.
+    if cb.read.is_none() {
         return MP3NAV_ERR_ARG;
-    };
+    }
+    // SAFETY: `out` and `mem` are as `prepare` needs (caller contract).
+    let Some(m) = (unsafe { prepare(out, mem, memsize) }) else { return MP3NAV_ERR_ARG };
     // SAFETY: `m` is prepared memory.
     let (_, src, _) = unsafe { parts(m) };
     (src.ds, src.read, src.seek, src.tell) = (datasource, cb.read, cb.seek, cb.tell);
@@ -567,11 +569,18 @@ mod tests {
                 })
                 .collect();
             names.sort();
+            let want = match dir {
+                "valid" => 16,
+                "container" => 8,
+                _ => 1,
+            };
+            assert_eq!(names.len(), want, "fixtures/{dir} holds {} mp3 files", names.len());
             for p in names {
                 let n = format!("{dir}/{}", p.file_name().unwrap().to_string_lossy());
                 v.push((n, std::fs::read(&p).unwrap()));
             }
         }
+        assert_eq!(v.len(), 25, "fixture total");
         v
     }
 
@@ -591,6 +600,11 @@ mod tests {
         fail_end: bool,
         /// Seeks with SEEK_SET fail.
         fail_set: bool,
+        /// A read that fills the request reports 7 bytes more than it was asked for.
+        over_read: bool,
+        /// The first this many `tell` calls work; later ones return -1.
+        tell_ok_calls: u32,
+        tell_calls: Cell<u32>,
     }
 
     impl Cur {
@@ -602,7 +616,19 @@ mod tests {
                 fail_seek: Cell::new(false),
                 fail_end: false,
                 fail_set: false,
+                over_read: false,
+                tell_ok_calls: u32::MAX,
+                tell_calls: Cell::new(0),
             }
+        }
+        /// `prefix` bytes of junk, then `data`, the cursor at the start of `data` (so every
+        /// offset the stream uses is relative to that).
+        fn with_prefix(prefix: usize, data: &[u8]) -> Cur {
+            let mut all = vec![0x55u8; prefix];
+            all.extend_from_slice(data);
+            let c = Cur::new(&all);
+            c.pos.set(prefix);
+            c
         }
         fn ds(&self) -> *mut c_void {
             ptr::from_ref(self).cast_mut().cast()
@@ -621,7 +647,7 @@ mod tests {
         // SAFETY: `p` has room for size * nmemb bytes and n is at most that.
         unsafe { ptr::copy_nonoverlapping(c.data.as_ptr().add(c.pos.get()), p.cast(), n) };
         c.pos.set(c.pos.get() + n);
-        n
+        if c.over_read && n == size * nmemb { n + 7 } else { n }
     }
 
     extern "C" fn cb_seek(ds: *mut c_void, off: i64, whence: c_int) -> c_int {
@@ -645,7 +671,12 @@ mod tests {
     }
 
     extern "C" fn cb_tell(ds: *mut c_void) -> c_long {
-        cur(ds).pos.get() as c_long
+        let c = cur(ds);
+        c.tell_calls.set(c.tell_calls.get() + 1);
+        if c.tell_calls.get() > c.tell_ok_calls {
+            return -1;
+        }
+        c.pos.get() as c_long
     }
 
     fn seekable() -> mp3nav_callbacks {
@@ -678,9 +709,11 @@ mod tests {
 
     /// Everything `mp3nav_read` returns from here to the end.
     fn c_all(s: *mut mp3nav_stream) -> Vec<i16> {
+        // SAFETY: `s` is an open stream, and `buf` holds 1152 samples of every channel.
         let ch = unsafe { mp3nav_channels(s) } as usize;
         let (mut out, mut buf) = (Vec::new(), vec![0i16; 1152 * ch]);
         loop {
+            // SAFETY: as above.
             let n = unsafe { mp3nav_read(s, buf.as_mut_ptr(), 1152) };
             assert!(n >= 0, "read gave {n}");
             if n == 0 {
@@ -770,16 +803,11 @@ mod tests {
         let mut broken = Cur::new(&data);
         broken.fail_set = true;
         assert_eq!(open_cb(&mut m, &broken, &cb), (MP3NAV_ERR_DECODE, sentinel));
-        // A source whose SEEK_END fails is forward-only, and opens.
-        let mut no_end = Cur::new(&data);
-        no_end.fail_end = true;
-        let (r, s) = open_cb(&mut m, &no_end, &cb);
-        assert_eq!(r, MP3NAV_OK);
-        assert_eq!(unsafe { mp3nav_duration(s) }, -1);
     }
 
     #[test]
     fn c_api_matches_core() {
+        let mut seeks = 0;
         for (name, data) in all_fixtures() {
             let c = Cur::new(&data);
             let cb = seekable();
@@ -802,16 +830,149 @@ mod tests {
                     assert_eq!(mp3nav_skipped_frames(s), core.st.skipped_frames() as c_ulong, "{what}");
                     assert_eq!(mp3nav_tell(s), core.st.tell() as i64, "{what} tell");
                 }
-                let Some(half) = core.st.duration().map(|d| d / 2) else { continue };
+                let Some(half) = core.st.duration().map(|d| d / 2) else {
+                    // SAFETY: as above.
+                    unsafe { mp3nav_close(s) };
+                    continue;
+                };
+                seeks += 1;
                 core.st.seek(&mut core.win, &mut core.src, half).expect("core seek");
                 // SAFETY: as above.
                 assert_eq!(unsafe { mp3nav_seek(s, half as i64) }, MP3NAV_OK, "{what} seek");
+                // SAFETY: as above.
                 assert_eq!(unsafe { mp3nav_tell(s) }, core.st.tell() as i64, "{what} tell after seek");
                 assert_eq!(c_all(s), core.all(), "{what} pcm after seek");
                 // SAFETY: as above.
                 unsafe { mp3nav_close(s) };
             }
         }
+        assert_eq!(seeks, 2 * 25, "every fixture has a duration, so every one is seeked");
+    }
+
+    /// The reference: what a plain memory source gives for `data`, and its duration.
+    fn reference(data: &[u8]) -> (Vec<i16>, c_longlong) {
+        let mut m = memory(8192);
+        let (r, s) = open_mem(&mut m, data);
+        assert_eq!(r, MP3NAV_OK);
+        // SAFETY: `s` is open.
+        let d = unsafe { mp3nav_duration(s) };
+        (c_all(s), d)
+    }
+
+    /// Every offset is relative to what `tell` gave at open: junk before it is never seen.
+    #[test]
+    fn offsets_are_relative_to_the_tell_at_open() {
+        // 1,000 bytes of junk, and more than the first-frame search covers (65,536): only a
+        // stream that works from the base can open the second.
+        for (name, prefix) in [
+            ("container/lame_cbr128_stereo.mp3", 1000),
+            ("container/lame_vbr2_joint.mp3", 1000),
+            ("container/lame_cbr128_stereo.mp3", 70_000),
+            ("container/lame_vbr2_joint.mp3", 70_000),
+        ] {
+            let data = fixture(name);
+            let (want, dur) = reference(&data);
+            assert!(dur > 0 && !want.is_empty());
+            let c = Cur::with_prefix(prefix, &data);
+            let mut m = memory(8192);
+            let (r, s) = open_cb(&mut m, &c, &seekable());
+            assert_eq!(r, MP3NAV_OK, "{name}");
+            let mut mr = memory(8192);
+            let (_, rs) = open_mem(&mut mr, &data);
+            // SAFETY: `s` and `rs` are open streams over the same audio.
+            unsafe {
+                assert_eq!(mp3nav_duration(s), dur, "{name} duration");
+                assert!(c_all(s) == want, "{name} pcm from the base");
+                assert_eq!(mp3nav_seek(s, dur / 2), MP3NAV_OK);
+                assert_eq!(mp3nav_seek(rs, dur / 2), MP3NAV_OK);
+                assert_eq!(mp3nav_tell(s), mp3nav_tell(rs), "{name} tell after seek");
+                assert!(c_all(s) == c_all(rs), "{name} pcm after seek");
+                assert_eq!(mp3nav_seek(s, 0), MP3NAV_OK);
+                assert!(c_all(s) == want, "{name} pcm after seek to 0");
+            }
+        }
+    }
+
+    /// A source that opens as forward-only: its result, its PCM and its seek are those of a
+    /// forward-only source, and the position was put back where `tell` said (the PCM starts at
+    /// the first byte).
+    fn assert_forward_only(c: &Cur, want: &[i16], what: &str) {
+        let mut m = memory(8192);
+        let (r, s) = open_cb(&mut m, c, &seekable());
+        assert_eq!(r, MP3NAV_OK, "{what}");
+        // SAFETY: `s` is open.
+        unsafe {
+            assert_eq!(mp3nav_duration(s), -1, "{what}");
+            assert_eq!(mp3nav_seek(s, 100), MP3NAV_ERR_UNSUP, "{what}");
+        }
+        assert!(c_all(s) == want, "{what} pcm");
+    }
+
+    #[test]
+    fn callback_edge_cases() {
+        let data = fixture("container/lame_t_cbr160.mp3");
+        let (want, _) = reference(&data);
+        assert!(!want.is_empty());
+
+        // A read that reports more than it was asked for is clamped.
+        let mut c = Cur::new(&data);
+        c.over_read = true;
+        let mut m = memory(8192);
+        let (r, s) = open_cb(&mut m, &c, &seekable());
+        assert_eq!(r, MP3NAV_OK);
+        assert!(c_all(s) == want, "over-reading read");
+
+        // tell fails at open although seek is present: forward-only, never moved.
+        let mut c = Cur::new(&data);
+        c.tell_ok_calls = 0;
+        assert_forward_only(&c, &want, "tell fails at open");
+
+        // tell fails after the SEEK_END seek: forward-only, and put back.
+        let mut c = Cur::new(&data);
+        c.tell_ok_calls = 1;
+        assert_forward_only(&c, &want, "tell fails after SEEK_END");
+
+        // SEEK_END fails: forward-only.
+        let mut c = Cur::new(&data);
+        c.fail_end = true;
+        assert_forward_only(&c, &want, "SEEK_END fails");
+
+        // SEEK_END fails and so would the put-back: the failed put-back is ignored.
+        let mut c = Cur::new(&data);
+        (c.fail_end, c.fail_set) = (true, true);
+        assert_forward_only(&c, &want, "SEEK_END and the put-back fail");
+
+        // SEEK_END works but the put-back fails: the source is lost.
+        let mut c = Cur::new(&data);
+        c.fail_set = true;
+        let mut m = memory(8192);
+        assert_eq!(open_cb(&mut m, &c, &seekable()).0, MP3NAV_ERR_DECODE);
+    }
+
+    /// An `ERR_ARG` from open leaves `mem` alone: a live stream in it keeps working.
+    #[test]
+    fn open_errors_leave_memory_untouched() {
+        let data = fixture("container/lame_cbr128_stereo.mp3");
+        let (want, _) = reference(&data);
+        let mut m = memory(8192);
+        let (r, s) = open_mem(&mut m, &data);
+        assert_eq!(r, MP3NAV_OK);
+        let c = Cur::new(&data);
+        let no_read = mp3nav_callbacks { read: None, ..seekable() };
+        let mut out = SENTINEL as *mut mp3nav_stream;
+        let p = m.as_mut_ptr().cast::<c_void>();
+        let (size, small) = (m.len() * 8, mp3nav_memsize(MP3NAV_MIN_WINDOW) - 8);
+        // SAFETY: `p` is the live stream's memory; the calls must reject their arguments before
+        // writing to it.
+        unsafe {
+            assert_eq!(mp3nav_open(&mut out, p, size, c.ds(), &no_read), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_open(&mut out, p, size, c.ds(), ptr::null()), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_open(&mut out, p, small, c.ds(), &seekable()), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_open_memory(&mut out, p, size, ptr::null(), 5), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_open_memory(&mut out, p, small, data.as_ptr().cast(), data.len()), MP3NAV_ERR_ARG);
+        }
+        assert_eq!(out as usize, SENTINEL);
+        assert!(c_all(s) == want, "the first stream still reads");
     }
 
     #[test]
