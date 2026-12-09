@@ -326,7 +326,8 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - `tell` and `skipped_frames` return 0;
     - `close` does nothing.
   - `read` returns `ERR_ARG` for a null `pcm` or a `capacity` < 1.
-  - After any call returns `ERR_DECODE`, `read` and `seek` keep returning it.
+  - After any call returns `ERR_DECODE`, `read` and `seek` keep returning it. Argument errors are
+    checked first: a null `pcm` or a `capacity` < 1 gives `ERR_ARG` even then.
 - **Source:**
   - The read callback is called as `read(buf, 1, n, datasource)`. It returns the bytes delivered,
     which may be fewer than `n`; 0 means end of input.
