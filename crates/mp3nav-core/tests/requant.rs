@@ -2,7 +2,7 @@
 //! layout it walks (ruling R12b).
 use mp3nav_core::header::*;
 use mp3nav_core::l3::requant::requantize;
-use mp3nav_core::l3::scalefactors::{PRETAB, Scalefactors};
+use mp3nav_core::l3::scalefactors::Scalefactors;
 use mp3nav_core::l3::sideinfo::GranuleChannel;
 use mp3nav_core::tables::sfb;
 
@@ -69,6 +69,10 @@ impl Rng {
     }
 }
 
+/// `pretab` of long sfb 0-20 as SPEC 4.2 and ISO/IEC 11172-3 Annex B list it; band 21 has none.
+/// The model uses this literal row, not the crate's table.
+const SPEC_PRETAB: [u8; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+
 /// The f64 model of SPEC 4.2 without the |is|^(4/3) factor: the gain of every line, walking the
 /// band layout of `block`. Long: 2^((global_gain - 210)/4) * 2^(-m (scalefac_l + preflag pretab));
 /// short: 2^((global_gain - 210 - 8 subblock_gain[w])/4) * 2^(-m scalefac_s[w]); m = 0.5 or 1.
@@ -78,7 +82,7 @@ fn gains(h: &Header, gc: &GranuleChannel, sf: &Scalefactors, block: Block) -> Ve
     let m = if gc.scalefac_scale { 1.0 } else { 0.5 };
     let g = gc.global_gain as f64 - 210.0;
     let long = |b: usize| {
-        let pre = if sf.preflag { PRETAB[b] as f64 } else { 0.0 };
+        let pre = if sf.preflag { SPEC_PRETAB[b] as f64 } else { 0.0 };
         (g / 4.0).exp2() * (-m * (sf.l[b] as f64 + pre)).exp2()
     };
     let short = |b: usize, w: usize| {
