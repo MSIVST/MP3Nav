@@ -29,7 +29,13 @@ impl Window {
         let start = (self.start as usize).min(cap);
         let end = (self.end as usize).clamp(start, cap);
         if start > 0 {
-            buf.copy_within(start..end, 0);
+            // A byte loop, not copy_within: its range check is a panic path that the size build keeps.
+            for i in 0..end - start {
+                let b = buf.get(start + i).copied();
+                if let (Some(b), Some(d)) = (b, buf.get_mut(i)) {
+                    *d = b;
+                }
+            }
             self.offset = self.offset.saturating_add(start as u64);
         }
         let mut end = end - start;

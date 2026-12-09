@@ -183,9 +183,12 @@ impl Decoder {
             return Err(DecodeError::Bad);
         };
         let (nch, ngr) = (h.channels(), h.granules());
-        let bits: usize = si.gr[..ngr]
+        // iter().take, not `[..n]`: the size build keeps the slice range check, a panic path.
+        let bits: usize = si
+            .gr
             .iter()
-            .flat_map(|g| &g[..nch])
+            .take(ngr)
+            .flat_map(|g| g.iter().take(nch))
             .map(|gc| gc.part2_3_length as usize)
             .sum();
         if bits > 8 * range.len() {
