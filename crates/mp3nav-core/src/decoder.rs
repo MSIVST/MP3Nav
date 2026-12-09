@@ -1,21 +1,29 @@
-//! Layer III frame decoder (SPEC 6, 7): one frame per call, from the bitstream to PCM.
+//! Frame decoder (SPEC 6, 7): one frame per call, from the bitstream to PCM.
 //!
-//! Per frame (ISO/IEC 11172-3 2.4.3.4): header and side information; the main data appended to
-//! the bit reservoir; then per granule, for each channel scalefactors, Huffman decoding and
-//! requantisation, then stereo processing of the pair, then per channel the hybrid filter bank
-//! and the polyphase synthesis into interleaved PCM.
+//! Layer III, per frame (ISO/IEC 11172-3 2.4.3.4): header and side information; the main data
+//! appended to the bit reservoir; then per granule, for each channel scalefactors, Huffman
+//! decoding and requantisation, then stereo processing of the pair, then per channel the hybrid
+//! filter bank and the polyphase synthesis into interleaved PCM.
+//!
+//! Layers I and II (11172-3 2.4.3.2-3; SPEC 4.3): the fields before the samples are parsed and
+//! checked, then each of the 12 granules goes to subband samples and, slot by slot, to the
+//! polyphase synthesis (no frequency inversion).
 //!
 //! Damaged input (SPEC 7): every Layer III frame whose header and length are valid enters the
 //! reservoir, even when it is dropped, so that the frames after it find their main data. A frame
 //! is `Bad` when its side information is invalid, when it references more reservoir than is held
 //! (starved), or when its `part2_3_length`s run past the main data held; filter state is then
 //! untouched. The reservoir is dropped when a call skips a non-zero byte before its frame, and
-//! when a frame is dropped before its main data enters it (Layers I and II until plan 2), so
+//! for every Layer I or II frame, decoded or dropped, as it carries no Layer III main data, so
 //! that later frames referencing the lost bytes are starved rather than misaligned (ledger R31,
 //! R35); zero bytes between frames keep it. Scalefactor reads stop at `part2_3_length` (bits past
-//! it read as 0), and so does Huffman decoding.
+//! it read as 0), and so does Huffman decoding. A Layer I or II frame is `Bad` when its fields
+//! break a SPEC 7 rule (`l12::frame::Invalid`), before any filter state changes; a decoded one
+//! clears the Layer III overlap, so a Layer III frame after it starts the hybrid filter bank from
+//! silence.
 use crate::bits::BitReader;
 use crate::header::{self, Header, Layer, Mode, Version};
+use crate::l12::frame::{self as l12, Side};
 use crate::l3::reservoir::Reservoir;
 use crate::l3::scalefactors::{self, Scalefactors};
 use crate::l3::sideinfo;
@@ -43,7 +51,7 @@ pub struct FrameInfo {
 pub enum DecodeError {
     /// No whole frame in the input; `used` = bytes before it.
     Truncated,
-    /// Damaged, unsupported (Layers I and II until plan 2) or reservoir-starved frame, dropped.
+    /// Damaged, unsupported or reservoir-starved frame, dropped.
     Bad,
     /// The PCM buffer holds fewer than samples x channels values; the frame is dropped.
     SmallBuffer,
@@ -69,7 +77,7 @@ pub struct Decoder {
     overlap: [[[i32; 18]; 32]; 2],
     synth: [Synth; 2],
     /// Huffman values of one channel; after requantisation, the hybrid output (18 x 32 subband
-    /// samples) of one channel.
+    /// samples) of one channel. Layers I and II: one granule's subband samples, slot `ch * 3 + k`.
     work: [i32; 576],
     /// Scalefactors of each channel of the current granule (MPEG-1 granule 1 reuses granule 0's
     /// through scfsi; stereo takes the right channel's).
@@ -134,14 +142,14 @@ impl Decoder {
         h: &Header,
         pcm: &mut [i16],
     ) -> Result<(usize, FrameInfo), DecodeError> {
+        if h.layer != Layer::III {
+            return self.frame_l12(frame, h, pcm);
+        }
         let side_at = if h.protected { 6 } else { 4 };
         let main_at = side_at + h.side_info_len();
-        let (Layer::III, Some(side), Some(main)) =
-            (h.layer, frame.get(side_at..main_at), frame.get(main_at..))
-        else {
-            // Dropped before its main data enters the reservoir (Layers I and II until plan 2):
-            // drop the reservoir too, so the frames after it are starved, not misaligned
-            // (SPEC 7, ledger R31).
+        let (Some(side), Some(main)) = (frame.get(side_at..main_at), frame.get(main_at..)) else {
+            // Dropped before its main data enters the reservoir: drop the reservoir too, so the
+            // frames after it are starved, not misaligned (SPEC 7, ledger R31).
             self.reservoir.reset();
             return Err(DecodeError::Bad);
         };
@@ -216,19 +224,74 @@ impl Decoder {
             overlap[1].as_flattened_mut().fill(0);
             synth[1].reset();
         }
-        let info = FrameInfo {
-            channels: nch as u8,
-            sample_rate: h.sample_rate,
-            bitrate: h.bitrate,
-            layer: 3,
-            version: match h.version {
-                Version::Mpeg1 => 0,
-                Version::Mpeg2 => 1,
-                Version::Mpeg25 => 2,
-            },
-            crc_ok: header::crc_ok(frame, h),
+        Ok((samples, frame_info(h, header::crc_ok(frame, h))))
+    }
+
+    /// A Layer I or II frame (SPEC 4.3, 7): 12 granules of 1 (Layer I) or 3 (Layer II) slots of
+    /// subband samples each, straight into the synthesis.
+    ///
+    /// Not inlined, so that `Side` (320 bytes) stays out of the Layer III path's stack frame
+    /// (SPEC T7; see `Synth::slot`).
+    #[inline(never)]
+    fn frame_l12(
+        &mut self,
+        frame: &[u8],
+        h: &Header,
+        pcm: &mut [i16],
+    ) -> Result<(usize, FrameInfo), DecodeError> {
+        // No Layer III main data: drop the reservoir, decoded or dropped (SPEC 7, ledger R31).
+        self.reservoir.reset();
+        let mut side = Side::default();
+        let Ok(parsed) = l12::parse(frame, h, &mut side) else {
+            return Err(DecodeError::Bad);
         };
-        Ok((samples, info))
+        let (nch, samples) = (h.channels(), h.samples_per_frame());
+        if pcm.len() < samples * nch {
+            return Err(DecodeError::SmallBuffer);
+        }
+        let Decoder { overlap, synth, work, .. } = self;
+        let (out, _) = work.as_chunks_mut::<32>();
+        // Slots decoded so far: slot t of channel ch starts at PCM sample t * 32 * nch + ch.
+        let mut t = 0;
+        for g in 0..12 {
+            let slots = l12::granule(frame, h, &side, &parsed, g, out);
+            let chans = out.chunks_exact(3).zip(synth.iter_mut());
+            for (ch, (ch_out, syn)) in chans.enumerate().take(nch) {
+                for (k, s) in ch_out.iter().enumerate().take(slots) {
+                    if let Some(p) = pcm.get_mut((t + k) * 32 * nch + ch..) {
+                        syn.slot(s, p, nch);
+                    }
+                }
+            }
+            t += slots;
+        }
+        // A Layer III frame after this one starts the hybrid filter bank from silence (SPEC 7).
+        overlap.as_flattened_mut().as_flattened_mut().fill(0);
+        if nch == 1 {
+            // A stereo frame after mono ones starts channel 1 from silence.
+            synth[1].reset();
+        }
+        Ok((samples, frame_info(h, parsed.crc_ok)))
+    }
+}
+
+/// The description of a decoded frame with header `h`.
+fn frame_info(h: &Header, crc_ok: Option<bool>) -> FrameInfo {
+    FrameInfo {
+        channels: h.channels() as u8,
+        sample_rate: h.sample_rate,
+        bitrate: h.bitrate,
+        layer: match h.layer {
+            Layer::I => 1,
+            Layer::II => 2,
+            Layer::III => 3,
+        },
+        version: match h.version {
+            Version::Mpeg1 => 0,
+            Version::Mpeg2 => 1,
+            Version::Mpeg25 => 2,
+        },
+        crc_ok,
     }
 }
 

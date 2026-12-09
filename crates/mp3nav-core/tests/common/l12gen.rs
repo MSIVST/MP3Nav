@@ -325,3 +325,86 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
 pub fn stream(frames: &[GenFrame]) -> Vec<u8> {
     frames.iter().flat_map(|f| f.bytes.iter().copied()).collect()
 }
+
+/// The `gen_l12` streams, `(name, spec)`. Each name spells its spec,
+/// `l{1,2}_m{1,2,25}_{rate}k_{mode}_{kbit/s}[_crc][_loud]`: 40 frames, protected when `_crc`,
+/// `min_scf` 12 (0 when `_loud`), and the seed the 64-bit FNV-1a hash of the name.
+pub fn gen_l12_streams() -> Vec<(&'static str, Spec)> {
+    const NAMES: [&str; 29] = [
+        "l1_m1_44k_stereo_384",
+        "l1_m1_44k_joint0_256",
+        "l1_m1_44k_joint1_256",
+        "l1_m1_44k_joint2_256",
+        "l1_m1_44k_joint3_256",
+        "l1_m1_44k_dual_320",
+        "l1_m1_44k_mono_192_crc",
+        "l1_m1_48k_stereo_448",
+        "l1_m1_32k_mono_32",
+        "l1_m2_22k_stereo_256_crc",
+        "l1_m2_16k_mono_32",
+        "l1_m25_8k_stereo_64",
+        "l1_m25_11k_mono_128",
+        "l2_m1_44k_stereo_128",
+        "l2_m1_44k_joint0_192_crc",
+        "l2_m1_44k_joint1_192_crc",
+        "l2_m1_44k_joint2_192_crc",
+        "l2_m1_44k_joint3_192_crc",
+        "l2_m1_44k_dual_384",
+        "l2_m1_44k_stereo_192_loud",
+        "l2_m1_48k_stereo_192",
+        "l2_m1_48k_stereo_64",
+        "l2_m1_48k_joint3_64",
+        "l2_m1_32k_stereo_96",
+        "l2_m1_32k_mono_32",
+        "l2_m2_24k_stereo_160_crc",
+        "l2_m2_16k_mono_8",
+        "l2_m25_12k_stereo_64",
+        "l2_m25_8k_mono_32",
+    ];
+    NAMES.iter().map(|&name| (name, spec_of(name))).collect()
+}
+
+fn spec_of(name: &str) -> Spec {
+    let f: Vec<&str> = name.split('_').collect();
+    let layer = match f[0] {
+        "l1" => Layer::I,
+        "l2" => Layer::II,
+        _ => panic!("{name}: layer"),
+    };
+    let version = match f[1] {
+        "m1" => Version::Mpeg1,
+        "m2" => Version::Mpeg2,
+        "m25" => Version::Mpeg25,
+        _ => panic!("{name}: version"),
+    };
+    let rate = match f[2] {
+        "44k" => 44_100,
+        "22k" => 22_050,
+        "11k" => 11_025,
+        k => 1000 * k.strip_suffix('k').and_then(|k| k.parse::<u32>().ok()).expect(name),
+    };
+    let (mode, mode_ext) = match f[3] {
+        "stereo" => (Mode::Stereo, 0),
+        "dual" => (Mode::DualChannel, 0),
+        "mono" => (Mode::Mono, 0),
+        j => {
+            let ext = j.strip_prefix("joint").and_then(|e| e.parse().ok());
+            (Mode::JointStereo, ext.expect(name))
+        }
+    };
+    let seed = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3)
+    });
+    Spec {
+        version,
+        layer,
+        mode,
+        mode_ext,
+        kbps: f[4].parse().expect(name),
+        rate,
+        protected: f[5..].contains(&"crc"),
+        frames: 40,
+        seed,
+        min_scf: if f[5..].contains(&"loud") { 0 } else { 12 },
+    }
+}

@@ -1,8 +1,12 @@
-//! Layer III frame decoder (SPEC 6): frame API results, state, starvation and damaged side info.
+//! Frame decoder (SPEC 6, 7): frame API results, state, starvation and damaged input, for
+//! Layer III and Layers I and II.
 mod common;
+use common::l12gen::{Spec, gen_l12_streams, generate, stream};
 use common::*;
 use mp3nav_core::decoder::{DecodeError, Decoder, FrameInfo};
-use mp3nav_core::header::{Header, Version, find_frame, parse_header};
+use mp3nav_core::header::{Header, Layer, Mode, Version, find_frame, parse_header};
+use mp3nav_core::l12::frame::{Invalid, Side, parse};
+use mp3nav_core::l12::tables::layer2_table;
 
 const TONE: &str = "m1_cbr128_stereo_tone.mp3";
 
@@ -142,8 +146,8 @@ fn check_recovery(name: &str, data: &[u8], dec: &mut Decoder, from: usize) -> us
 /// Header damage of SPEC 7 "Other junk between frames" (ledger R31, R35).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Damage {
-    /// Layer bits set to Layer II or I: the frame is dropped before its main data enters the
-    /// reservoir.
+    /// Layer bits set to Layer II or I: the frame is read as that layer, decoded or dropped, and
+    /// its main data never enters the reservoir.
     LayerII,
     LayerI,
     /// First header byte zeroed: the frame's bytes are skipped as junk.
@@ -158,8 +162,9 @@ enum Damage {
 /// decoded, so from j0 on exactly the frames the starvation model counted from j0 predicts are
 /// `Bad`, every other frame is `Ok`, and the PCM equals the clean decode's from the third decoded
 /// granule (as in `check_recovery`): no frame decodes misaligned main data. The damaged frame
-/// itself is `Bad` for Layers I/II; with a shorter length it may decode (undetectable). Returns
-/// the number of `Bad` frames from j0 on.
+/// itself may be `Ok` or `Bad`: read as Layer I or II, its fields may pass that layer's checks
+/// (SPEC 7: a Layer I/II decode of Layer III bytes cannot be told apart), and with a shorter
+/// length it may decode (undetectable). Returns the number of `Bad` frames from j0 on.
 fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
     let offs = frame_offsets(clean);
     let want = frame_pcm(clean);
@@ -193,9 +198,8 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
         }
         if found == at {
             assert_ne!(damage, Damage::SyncByte, "{name}");
-            if damage != Damage::ShorterFrame {
-                assert_eq!(d.result, Err(DecodeError::Bad), "{name} {damage:?}: the damaged frame");
-            }
+            let r = d.result;
+            assert!(matches!(r, Ok(_) | Err(DecodeError::Bad)), "{name} {damage:?}: damaged {r:?}");
             continue;
         }
         let j = offs.iter().position(|&(o, _)| o == found);
@@ -305,19 +309,6 @@ fn starts_mid_stream_recovers() {
             assert!(bad <= 2 && bad_reset <= 2, "{name}: {bad}, {bad_reset}");
         }
     }
-}
-
-/// The text after `"key":` in `obj`, one flat fixture object of an MP3Nav fixture manifest: up to
-/// the next `,` or `}`, or through the `]` of an array.
-fn manifest_field<'a>(obj: &'a str, key: &str) -> &'a str {
-    let tag = format!("\"{key}\":");
-    let at = obj.find(&tag).unwrap_or_else(|| panic!("manifest: no {key} in {obj}")) + tag.len();
-    let rest = obj[at..].trim_start();
-    let end = match rest.starts_with('[') {
-        true => rest.find(']').unwrap() + 1,
-        false => rest.find([',', '}']).unwrap_or(rest.len()),
-    };
-    rest[..end].trim()
 }
 
 /// Energy of the DFT bins k0..=N/2 of `x` (N = x.len()), the one-sided spectrum numpy's `rfft`
@@ -450,21 +441,255 @@ fn stereo_after_mono_starts_channel_1_clean() {
     }
 }
 
+fn version_code(v: Version) -> u8 {
+    match v {
+        Version::Mpeg1 => 0,
+        Version::Mpeg2 => 1,
+        Version::Mpeg25 => 2,
+    }
+}
+
+fn header_of(bytes: &[u8]) -> Header {
+    parse_header(bytes[..4].try_into().unwrap()).unwrap()
+}
+
+/// A generated stream of `frames` frames, unprotected, `min_scf` 12.
+fn gen_spec(layer: Layer, mode: Mode, kbps: u32, frames: usize, seed: u64) -> Spec {
+    Spec {
+        version: Version::Mpeg1,
+        layer,
+        mode,
+        mode_ext: 0,
+        kbps,
+        rate: 44_100,
+        protected: false,
+        frames,
+        seed,
+        min_scf: 12,
+    }
+}
+
+/// SPEC 4.3, 6: every frame of the Layer II valid fixtures decodes, and the totals equal MP3Nav's
+/// (`valid/manifest.json`, `expected.host-fpm-default`).
 #[test]
-fn layer2_is_bad_for_now() {
-    let mut n = 0;
-    for name in ["l2_m1_192_stereo_sweep.mp3", "l2_m2_64_22k_stereo_sweep.mp3"] {
-        let data = fixture(name);
+fn layer2_fixtures_decode() {
+    let want = [
+        ("l2_m1_192_stereo_sweep.mp3", 58, 66_816, 2, 44_100),
+        ("l2_m1_384_stereo_clicks.mp3", 58, 66_816, 2, 44_100),
+        ("l2_m1_64_48k_mono_noise.mp3", 63, 72_576, 1, 48_000),
+        ("l2_m2_64_22k_stereo_sweep.mp3", 29, 33_408, 2, 22_050),
+    ];
+    let names: Vec<_> = layer2_valid().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
+    assert_eq!(names, want.map(|w| w.0).to_vec(), "the Layer II valid fixtures");
+    for (name, frames, samples, channels, rate) in want {
+        let run = decode_run(&mut boxed(), &fixture(name));
+        assert_eq!(run.frames.len(), frames, "{name}");
+        for (pos, r) in &run.frames {
+            let (n, info) = r.unwrap_or_else(|e| panic!("{name} at {pos}: {e:?}"));
+            assert_eq!((n, info.channels, info.sample_rate), (1152, channels, rate), "{name}");
+            assert_eq!((info.layer, info.crc_ok), (2, None), "{name} at {pos}");
+        }
+        assert_eq!(run.pcm.len(), samples * channels as usize, "{name}");
+        println!("{name}: {frames} frames, {samples} samples per channel");
+    }
+}
+
+/// Every `gen_l12` stream decodes every frame, with the frame description its spec gives and a
+/// passing CRC exactly when protected.
+#[test]
+fn generated_streams_decode() {
+    for (name, spec) in gen_l12_streams() {
+        let run = decode_run(&mut boxed(), &stream(&generate(&spec)));
+        assert_eq!(run.frames.len(), spec.frames, "{name}");
+        let channels = if spec.mode == Mode::Mono { 1 } else { 2 };
+        let want = FrameInfo {
+            channels,
+            sample_rate: spec.rate,
+            bitrate: spec.kbps * 1000,
+            layer: if spec.layer == Layer::I { 1 } else { 2 },
+            version: version_code(spec.version),
+            crc_ok: spec.protected.then_some(true),
+        };
+        let samples = if spec.layer == Layer::I { 384 } else { 1152 };
+        for (pos, r) in &run.frames {
+            assert_eq!(*r, Ok((samples, want)), "{name} at {pos}");
+        }
+        assert!(run.pcm.iter().any(|&s| s != 0), "{name}: silent");
+    }
+}
+
+/// SPEC 4.3: MPEG-2.5 Layer I and II frames decode as MPEG-2's. An MPEG-2 16 kHz stream and its
+/// copy with MPEG-2.5 version bits (sample-rate index 2 is then 8 kHz; each frame zero-padded to
+/// its longer length) give identical PCM. The CRC covers header bytes 2-3 only, not the version.
+#[test]
+fn mpeg25_equals_mpeg2() {
+    for layer in [Layer::I, Layer::II] {
+        let spec = Spec {
+            version: Version::Mpeg2,
+            rate: 16_000,
+            protected: true,
+            ..gen_spec(layer, Mode::Stereo, 64, 12, 25)
+        };
+        let frames = generate(&spec);
+        let mut m25 = Vec::new();
+        for f in &frames {
+            let mut b = f.bytes.clone();
+            b[1] &= !0x18;
+            let h = header_of(&b);
+            assert_eq!((h.version, h.sample_rate), (Version::Mpeg25, 8000), "{layer:?}");
+            assert!(h.frame_len > b.len(), "{layer:?}");
+            b.resize(h.frame_len, 0);
+            m25.extend_from_slice(&b);
+        }
+        let (a, b) = (decode_run(&mut boxed(), &stream(&frames)), decode_run(&mut boxed(), &m25));
+        assert_eq!((a.frames.len(), b.frames.len()), (12, 12), "{layer:?}");
+        for (i, ((_, x), (_, y))) in a.frames.iter().zip(&b.frames).enumerate() {
+            let ((nx, ix), (ny, iy)) = (x.unwrap(), y.unwrap());
+            assert_eq!(nx, ny, "{layer:?} frame {i}");
+            assert_eq!((ix.version, ix.sample_rate, ix.crc_ok), (1, 16_000, Some(true)));
+            assert_eq!((iy.version, iy.sample_rate, iy.crc_ok), (2, 8000, Some(true)));
+        }
+        assert!(a.pcm.iter().any(|&s| s != 0), "{layer:?}: silent");
+        assert!(a.pcm == b.pcm, "{layer:?}: MPEG-2.5 PCM differs from MPEG-2");
+    }
+}
+
+/// SPEC 7: a Layer I/II frame that breaks a rule (Layer II fields that need more bits than the
+/// frame holds, a Layer I allocation of 15) is `Bad` before any filter state changes: the other
+/// frames decode exactly as in the stream without it.
+#[test]
+fn layer12_bad_frame_leaves_state() {
+    for layer in [Layer::II, Layer::I] {
+        let frames = generate(&gen_spec(layer, Mode::Stereo, 192, 12, 7));
+        let mut bytes: Vec<Vec<u8>> = frames.iter().map(|f| f.bytes.clone()).collect();
+        let f7 = &mut bytes[7];
+        let h = header_of(f7);
+        let want = if layer == Layer::II {
+            // Every allocation field (stereo, no bound: nbal bits per subband and channel, right
+            // after the header) at its maximum index: the samples need more bits than the frame.
+            let t = layer2_table(&h);
+            let bits = 2 * (0..t.sblimit).map(|sb| t.nbal(sb) as usize).sum::<usize>();
+            for p in 32..32 + bits {
+                f7[p / 8] |= 0x80 >> (p % 8);
+            }
+            Invalid::TooFewBits
+        } else {
+            // The first allocation field: channel 0, subband 0, right after the header.
+            f7[4] |= 0xF0;
+            Invalid::Layer1Alloc15
+        };
+        assert_eq!(parse(f7, &h, &mut Side::default()), Err(want), "{layer:?}");
+        let damaged = decode_run(&mut boxed(), &bytes.concat());
+        bytes.remove(7);
+        let without = decode_run(&mut boxed(), &bytes.concat());
+        assert_eq!(damaged.frames.len(), 12, "{layer:?}");
+        assert_eq!(damaged.frames[8].0 - damaged.frames[7].0, h.frame_len, "{layer:?}: used");
+        assert!(without.frames.iter().all(|f| f.1.is_ok()), "{layer:?}: {:?}", without.frames);
+        let mut results: Vec<_> = damaged.frames.iter().map(|f| f.1).collect();
+        assert_eq!(results.remove(7), Err(DecodeError::Bad), "{layer:?}");
+        assert_eq!(results, without.frames.iter().map(|f| f.1).collect::<Vec<_>>(), "{layer:?}");
+        assert!(damaged.pcm == without.pcm, "{layer:?}: the Bad frame changed the filter state");
+    }
+}
+
+/// SPEC 6, 7: `SmallBuffer` for a Layer I frame leaves the filter state as it was.
+#[test]
+fn layer12_small_buffer() {
+    let data = stream(&generate(&gen_spec(Layer::I, Mode::Stereo, 384, 2, 3)));
+    let h = header_of(&data);
+    let mut dec = boxed();
+    let mut pcm = vec![0i16; 2 * 384];
+    let d = dec.decode_frame(&data, &mut pcm[..2 * 384 - 1]);
+    assert_eq!((d.used, d.result.map(|r| r.0)), (h.frame_len, Err(DecodeError::SmallBuffer)));
+    let (n, _) = dec.decode_frame(&data, &mut pcm).result.expect("full buffer");
+    let mut fresh = vec![0i16; 2 * 384];
+    boxed().decode_frame(&data, &mut fresh).result.expect("fresh decoder");
+    assert_eq!(n, 384);
+    assert!(pcm.iter().any(|&s| s != 0));
+    assert!(pcm == fresh, "SmallBuffer changed the filter state");
+}
+
+/// SPEC 6: a Layer I or II stream cut one byte short ends with `Truncated` at its last frame.
+#[test]
+fn layer12_truncated_last_frame() {
+    let generated = stream(&generate(&gen_spec(Layer::I, Mode::Stereo, 384, 10, 5)));
+    let l2 = "l2_m1_192_stereo_sweep.mp3";
+    for (name, data) in [("generated Layer I", generated), (l2, fixture(l2))] {
+        let offs = frame_offsets(&data);
+        let (last, h) = *offs.last().unwrap();
+        assert_eq!(last + h.frame_len, data.len(), "{name}: the last frame ends the file");
+        let cut = &data[..data.len() - 1];
         let mut dec = boxed();
         let mut pcm = [0i16; 2 * 1152];
-        for &(at, h) in &frame_offsets(&data) {
-            let d = dec.decode_frame(&data[at..], &mut pcm);
-            assert_eq!(d.result, Err(DecodeError::Bad), "{name} at {at}");
-            assert_eq!(d.used, h.frame_len, "{name} at {at}");
-            n += 1;
+        let (mut pos, mut ok) = (0, 0);
+        loop {
+            let d = dec.decode_frame(&cut[pos..], &mut pcm);
+            if d.result == Err(DecodeError::Truncated) {
+                assert_eq!(pos + d.used, last, "{name}: used = the bytes before the last frame");
+                break;
+            }
+            assert!(d.result.is_ok(), "{name} at {pos}: {:?}", d.result);
+            (pos, ok) = (pos + d.used, ok + 1);
+        }
+        assert_eq!(ok, offs.len() - 1, "{name}");
+    }
+}
+
+/// A stereo Layer II frame after mono ones starts channel 1 from silence. Decoder `a` decodes 5
+/// stereo frames (filling channel 1's synthesis history), 5 mono frames, then 5 stereo frames;
+/// `b` (fresh) only the last 5. Their channel-1 PCM must be equal. The leading stereo frames give
+/// the reset some state to clear: after mono frames alone, channel 1 is silent anyway (ruling R10).
+#[test]
+fn layer12_stereo_after_mono_starts_channel_1_clean() {
+    let frames = |mode, seed| generate(&gen_spec(Layer::II, mode, 192, 5, seed));
+    let (before, mono) = (frames(Mode::Stereo, 1), frames(Mode::Mono, 2));
+    let stereo = frames(Mode::Stereo, 3);
+    let mut pcm = [0i16; 2 * 1152];
+    let mut a = boxed();
+    for f in before.iter().chain(&mono) {
+        a.decode_frame(&f.bytes, &mut pcm).result.expect("frame before the switch");
+    }
+    let mut b = boxed();
+    let mut fresh = [0i16; 2 * 1152];
+    for (i, f) in stereo.iter().enumerate() {
+        let (n, _) = a.decode_frame(&f.bytes, &mut pcm).result.expect("stereo frame");
+        b.decode_frame(&f.bytes, &mut fresh).result.expect("stereo frame");
+        let right = |p: &[i16]| p[..2 * n].iter().skip(1).step_by(2).copied().collect::<Vec<_>>();
+        assert!(right(&fresh).iter().any(|&s| s != 0));
+        assert!(right(&pcm) == right(&fresh), "stereo frame {i}: channel 1 not from silence");
+    }
+}
+
+/// SPEC 7: a Layer II frame between Layer III frames drops the reservoir and clears the overlap,
+/// and its 36 slots overwrite the 16-slot synthesis history, so the Layer III frames after it
+/// decode as in a fresh decoder that starts at the Layer II frame: decoder `a` decodes frames
+/// 0-20, the Layer II frame and frames 21-58; `b` the Layer II frame and frames 21-58.
+#[test]
+fn layer_switch_resets_layer3_state() {
+    let data = fixture(TONE);
+    let offs = frame_offsets(&data);
+    let l2 = &generate(&gen_spec(Layer::II, Mode::Stereo, 128, 1, 11))[0].bytes;
+    let starved = starved_from(&data, &offs, 21);
+    let (mut pa, mut pb) = ([0i16; 2 * 1152], [0i16; 2 * 1152]);
+    let mut a = boxed();
+    for &(o, _) in &offs[..21] {
+        a.decode_frame(&data[o..], &mut pa).result.expect("clean frame");
+    }
+    let mut b = boxed();
+    for dec in [&mut a, &mut b] {
+        let (n, info) = dec.decode_frame(l2, &mut pa).result.expect("Layer II frame");
+        assert_eq!((n, info.layer), (1152, 2));
+    }
+    for (i, &(o, _)) in offs.iter().enumerate().skip(21) {
+        let (da, db) = (a.decode_frame(&data[o..], &mut pa), b.decode_frame(&data[o..], &mut pb));
+        assert_eq!(da, db, "frame {i}");
+        assert_eq!(da.result.is_err(), starved.contains(&i), "frame {i}: {:?}", da.result);
+        if let Ok((n, info)) = da.result {
+            let k = n * info.channels as usize;
+            assert!(pa[..k] == pb[..k], "frame {i}: PCM differs from the fresh decoder's");
         }
     }
-    assert!(n > 50);
+    println!("starved from frame 21: {starved:?}");
 }
 
 #[test]

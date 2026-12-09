@@ -39,6 +39,19 @@ pub fn layer2_valid() -> Vec<PathBuf> {
     v
 }
 
+/// The text after `"key":` in `obj`, one flat fixture object of an MP3Nav fixture manifest: up to
+/// the next `,` or `}`, or through the `]` of an array.
+pub fn manifest_field<'a>(obj: &'a str, key: &str) -> &'a str {
+    let tag = format!("\"{key}\":");
+    let at = obj.find(&tag).unwrap_or_else(|| panic!("manifest: no {key} in {obj}")) + tag.len();
+    let rest = obj[at..].trim_start();
+    let end = match rest.starts_with('[') {
+        true => rest.find(']').unwrap() + 1,
+        false => rest.find([',', '}']).unwrap_or(rest.len()),
+    };
+    rest[..end].trim()
+}
+
 pub fn read(p: impl AsRef<std::path::Path>) -> Vec<u8> {
     std::fs::read(p).expect("readable file")
 }
