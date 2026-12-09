@@ -7,10 +7,8 @@ Builds the `decode_raw` and `gen_l12` examples in release and compares two sets 
 - Layers I and II: the Layer II valid fixtures (valid/l2_*), `gen_l12`'s streams (written to
   target/l12/gen) and libtwolame encodes of a deterministic source (target/l12/twolame).
 Prints one line per file and a worst-case line per set, then PRECISION GATE PASS or FAIL.
-Gates: RMS <= 0.31 LSB and max <= 2 LSB on every file (T1, T2); no failing CRC on any file, and
-a checked CRC on every protected (`_crc`) Layer I/II file. A generated MPEG-2.5 stream that
-FFmpeg does not decode (no output, or a sample count off by more than one frame) is skipped,
-named, without failing the gate (the host test `mpeg25_equals_mpeg2` covers those streams).
+Gates, on every file of both sets: RMS <= 0.31 LSB and max <= 2 LSB (T1, T2), no failing CRC,
+and a checked CRC on every protected (`_crc`) file. A file FFmpeg cannot decode fails.
 
 reference() and compare() are copied verbatim from the spec author's
 C:\.Claude_Garmin\scripts\mp3_bench\run_bench.py (relicensed here; PROVENANCE.md).
@@ -139,7 +137,7 @@ def build():
 
 def check_set(title, paths, exe, raw, l12):
     """Prints one line per file and the set's worst case; returns whether every file passed."""
-    ok, worst_rms, worst_max, skipped = True, (0.0, '-'), (0.0, '-'), []
+    ok, worst_rms, worst_max = True, (0.0, '-'), (0.0, '-')
     for path in paths:
         stats = json.loads(subprocess.run([str(exe), str(path), str(raw)], capture_output=True,
                                           text=True, check=True).stdout)
@@ -147,21 +145,12 @@ def check_set(title, paths, exe, raw, l12):
         name = f'{path.parent.name}/{path.name}'
         crc_ok = stats['crc_bad'] == 0 and (stats['crc_checked'] > 0 or '_crc' not in path.stem)
         crc = f'  crc {stats["crc_checked"]}/{stats["crc_bad"]}' if l12 or not crc_ok else ''
-        if l12 and '_m25_' in path.name:
-            # FFmpeg may not decode MPEG-2.5 Layer I/II: no output, or not the frames decoded.
-            frame = 384 if path.suffix == '.mp1' else 1152
-            try:
-                _, _, ref = reference(path)
-            except subprocess.CalledProcessError:
-                ref = np.zeros((0, 1))
-            if len(ref) == 0 or abs(len(ref) - stats['samples']) > frame:
-                layer = 'I' if path.suffix == '.mp1' else 'II'
-                skipped.append(name)
-                print(f'{name:48} skipped: FFmpeg has no MPEG-2.5 Layer {layer} '
-                      f'({len(ref)} reference samples, {stats["samples"]} decoded)')
-                continue
-        else:
+        try:
             _, _, ref = reference(path)
+        except subprocess.CalledProcessError as e:
+            ok = False
+            print(f'{name:48} FAIL FFmpeg cannot decode it: {e.stderr!r} {stats}')
+            continue
         r = compare(pcm, stats['channels'], ref)
         if 'error' in r:
             ok = False
@@ -174,7 +163,7 @@ def check_set(title, paths, exe, raw, l12):
         print(f'{name:48} rms {r["rms_lsb"]:.4f}  max {r["max_lsb"]:.0f}  lag {r["lag"]:5d}  '
               f'frames {stats["frames"]}  bad {stats["bad"]}{crc}  {"ok" if passed else "FAIL"}')
     print(f'worst {title}: rms {worst_rms[0]:.4f} ({worst_rms[1]})  max {worst_max[0]:.0f} '
-          f'({worst_max[1]})  {len(paths)} files, {len(skipped)} skipped')
+          f'({worst_max[1]})  {len(paths)} files')
     return ok
 
 
