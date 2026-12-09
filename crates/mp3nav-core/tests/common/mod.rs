@@ -133,3 +133,78 @@ impl BitWriter {
         &self.bytes
     }
 }
+
+use mp3nav_core::stream::source::Source;
+
+/// Wraps a source and delivers 1 byte per read.
+pub struct OneByte<S>(pub S);
+
+impl<S: Source> Source for OneByte<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let n = buf.len().min(1);
+        self.0.read(&mut buf[..n])
+    }
+    fn len(&self) -> Option<u64> {
+        self.0.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        self.0.seek(pos)
+    }
+}
+
+/// Wraps a source and delivers ragged read sizes, cycling 1, 7, 3, 4096, 2.
+pub struct Ragged<S> {
+    pub inner: S,
+    step: usize,
+}
+
+impl<S> Ragged<S> {
+    pub fn new(inner: S) -> Self {
+        Ragged { inner, step: 0 }
+    }
+}
+
+impl<S: Source> Source for Ragged<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        const SIZES: [usize; 5] = [1, 7, 3, 4096, 2];
+        let n = buf.len().min(SIZES[self.step % SIZES.len()]);
+        self.step += 1;
+        self.inner.read(&mut buf[..n])
+    }
+    fn len(&self) -> Option<u64> {
+        self.inner.len()
+    }
+    fn seek(&mut self, pos: u64) -> bool {
+        self.inner.seek(pos)
+    }
+}
+
+/// Wraps a source as forward-only: no length, no seek.
+pub struct ForwardOnly<S>(pub S);
+
+impl<S: Source> Source for ForwardOnly<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.0.read(buf)
+    }
+    fn len(&self) -> Option<u64> {
+        None
+    }
+    fn seek(&mut self, _pos: u64) -> bool {
+        false
+    }
+}
+
+/// Wraps a source whose `seek` always fails (length still known).
+pub struct FailingSeek<S>(pub S);
+
+impl<S: Source> Source for FailingSeek<S> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.0.read(buf)
+    }
+    fn len(&self) -> Option<u64> {
+        self.0.len()
+    }
+    fn seek(&mut self, _pos: u64) -> bool {
+        false
+    }
+}

@@ -96,6 +96,14 @@ impl Header {
     }
 }
 
+/// Same version, layer, sample rate and channel count (bitrate, padding and joint-stereo mode may differ).
+pub fn compatible(a: &Header, b: &Header) -> bool {
+    a.version == b.version
+        && a.layer == b.layer
+        && a.sample_rate == b.sample_rate
+        && a.channels() == b.channels()
+}
+
 pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
     if b[0] != 0xFF || b[1] & 0xE0 != 0xE0 {
         return Err(HeaderError::NoSync);
