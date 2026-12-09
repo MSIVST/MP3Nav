@@ -210,6 +210,12 @@ impl Decoder {
                 }
             }
         }
+        if nch == 1 {
+            // A stereo frame after mono ones starts channel 1 from silence, not from the state
+            // of the last stereo frame.
+            overlap[1].as_flattened_mut().fill(0);
+            synth[1].reset();
+        }
         let info = FrameInfo {
             channels: nch as u8,
             sample_rate: h.sample_rate,

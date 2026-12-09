@@ -327,6 +327,39 @@ fn crc_failure_is_reported_not_dropped() {
     }
 }
 
+/// A stereo frame after mono frames starts channel 1 from silence: no overlap or synthesis
+/// history is left from the last stereo frame before the mono ones. Decoder `a` decodes stereo
+/// frames, then mono frames, then a stereo stream from its start; `b` (fresh) only the last two.
+/// In `a` the first mono frame continues channel 0 from the stereo left channel; from the second
+/// mono frame (third granule) on, channel 0's state is the mono frames' in both, so their PCM
+/// must be equal.
+#[test]
+fn stereo_after_mono_starts_channel_1_clean() {
+    let stereo = fixture(TONE);
+    let mono = fixture("m1_vbr5_mono_clicks.mp3");
+    let (s_offs, m_offs) = (frame_offsets(&stereo), frame_offsets(&mono));
+    let mut pcm = [0i16; 2 * 1152];
+    let mut a = boxed();
+    for &(o, _) in &s_offs[..20] {
+        a.decode_frame(&stereo[o..], &mut pcm).result.expect("stereo frame");
+    }
+    let mut b = boxed();
+    let mut run = |dec: &mut Decoder| {
+        let mut out = Vec::new();
+        for (data, offs) in [(&mono, &m_offs[..4]), (&stereo, &s_offs[..8])] {
+            for &(o, _) in offs {
+                let (n, info) = dec.decode_frame(&data[o..], &mut pcm).result.expect("frame");
+                out.push(pcm[..n * info.channels as usize].to_vec());
+            }
+        }
+        out
+    };
+    let (pa, pb) = (run(&mut a), run(&mut b));
+    for (i, (x, y)) in pa.iter().zip(&pb).enumerate().skip(1) {
+        assert!(x == y, "frame {i} after the switch to mono: PCM differs from a fresh decoder's");
+    }
+}
+
 #[test]
 fn layer2_is_bad_for_now() {
     let mut n = 0;
