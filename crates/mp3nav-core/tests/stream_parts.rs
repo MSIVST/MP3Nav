@@ -260,8 +260,25 @@ fn compatible_headers() {
     assert!(!compatible(&a, &c));
 }
 
-#[allow(dead_code)]
-fn _size_checks() {
-    // All-zero Xing and Window must be valid: plain integers and bools only.
-    let _ = core::mem::size_of::<Xing>();
+#[test]
+fn window_skip_overflow_fails_cleanly() {
+    let data = pseudo_random(5_000);
+    let mut src = MemorySource::new(&data);
+    let mut buf = [0u8; 4096];
+    let mut w = Window::default();
+    w.reset_at(100);
+    assert!(!w.skip(u64::MAX - 10, &mut buf, &mut src));
+    assert!(w.pos() >= 100 && w.pos() <= 100 + data.len() as u64, "pos {}", w.pos());
+}
+
+#[test]
+fn zero_state_equals_default() {
+    // Stream holds Xing and Window all-zero, so Default must be that exact state.
+    // SAFETY (test only): both are plain integers and bools, for which zero is valid.
+    let (xz, wz): (Xing, Window) = unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+    let xd = Xing::default();
+    assert_eq!(xz, xd);
+    assert_eq!(xd.toc, [0u8; 100]);
+    // Window has no PartialEq; compare through Debug (padding bytes are not meaningful).
+    assert_eq!(format!("{:?}", Window::default()), format!("{wz:?}"));
 }

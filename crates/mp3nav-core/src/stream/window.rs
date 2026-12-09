@@ -30,7 +30,7 @@ impl Window {
         let end = (self.end as usize).clamp(start, cap);
         if start > 0 {
             buf.copy_within(start..end, 0);
-            self.offset += start as u64;
+            self.offset = self.offset.saturating_add(start as u64);
         }
         let mut end = end - start;
         self.start = 0;
@@ -65,7 +65,7 @@ impl Window {
 
     /// Source offset of `data()[0]`.
     pub fn pos(&self) -> u64 {
-        self.offset + self.start as u64
+        self.offset.saturating_add(u64::from(self.start))
     }
 
     /// Sets the end of the audio range; `None` removes it.
@@ -91,7 +91,7 @@ impl Window {
             return true;
         }
         if src.len().is_some() {
-            let target = self.offset + u64::from(self.end) + left;
+            let target = self.offset.saturating_add(u64::from(self.end)).saturating_add(left);
             if src.seek(target) {
                 self.reset_at(target);
                 return true;

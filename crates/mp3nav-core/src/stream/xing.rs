@@ -90,3 +90,19 @@ pub fn parse(frame: &[u8], h: &Header) -> Option<Xing> {
     }
     Some(x)
 }
+
+impl Default for Xing {
+    /// The all-zero state: nothing present.
+    fn default() -> Self {
+        Xing {
+            vbr: false,
+            frames: 0,
+            bytes: 0,
+            has_toc: false,
+            toc: [0; 100],
+            lame: false,
+            delay: 0,
+            padding: 0,
+        }
+    }
+}
