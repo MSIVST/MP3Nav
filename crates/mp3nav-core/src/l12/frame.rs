@@ -256,7 +256,7 @@ pub fn granule(
             } else if q.grouped {
                 // c = v0 + L v1 + L^2 v2; v2 may exceed L - 1 for the unused codes.
                 let w = rd.read(q.bits);
-                v = [w % l, (w / l) % l, w / (l * l), 0];
+                v = [w % l, (w / l) % l, (w / l) / l, 0];
             } else {
                 for x in v.iter_mut().take(3) {
                     *x = rd.read(q.bits);
