@@ -43,7 +43,7 @@ Toolchain: rustc 1.98.0-nightly (f28ac764c, commit-date 2026-06-23, LLVM 22.1.7)
 | T4 | ≤ 28.2, 320 kbit/s music | 27.79 (`-s`: 39.19); Helix 14.1 | `music_320k_stereo.mp3` | pass |
 | T5 | Worst single frame ≤ 33.8 M instr/s | 31.55 (`music_320k_stereo`); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.61 | same 22 | pass |
 | T6 | Decoder state ≤ 24,576 B | 22,024 (`mp3nav_frame_memsize()`; `Decoder` is 22,020) | every run | pass |
-| T7 | Peak stack ≤ 2,048 B | 1,688 (`-s`: 1,804), including the adapter's frames, set by damaged data on which the IMDCT takes its i64 path (`huff_bigval_last_inplace_m1`, CVE files 00211 and 00212); 1,428 on each of the 22 gate files (`-s`: 1,804 on every run) | every run (53 per build) | pass |
+| T7 | Peak stack ≤ 2,048 B | 1,688 (`-s`: 1,804), including the adapter's frames, set by damaged data on which the IMDCT takes its i64 path (`huff_bigval_last_inplace_m1`, CVE files 00211 and 00212); 1,428 on each of the 22 gate files (`-s`: 1,804 on each gate file) | every run (53 per build) | pass |
 | T8 | Code + tables, size-optimised build (reported; final gate 40,960) | 45,840 (text 29,800, rodata 16,040); `O3`: 71,240 | `mp3nav_rs_s` link map | reported |
 | §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length | worst 0.31 of its limit (`ff_mdb_max_last_m1`, 1,214,498 instructions skipping 123 KB of junk); `-s` 0.39 (`huff_bigval_last_inplace_m1`) | `malformed/`, `fuzz/`, `cve/` (29 files; the 4 Layer II files are dropped until plan 2) | pass |
 | §3 | No panic path, no unaligned access, Thumb callers | both builds link with the panic probe; 0 unaligned accesses; Thumb-harness PCM = ARM-harness PCM | `--check` and Thumb runs on 2 files | pass |
@@ -52,7 +52,7 @@ The ARM PCM equals the host `decode_raw` PCM on all 22 files, in both builds. Wh
 go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes added 0.04 M/s):
 synthesis 41% (9.5 M/s), hybrid filter bank 27% (6.2), Huffman and bit reading 13% (3.0),
 requantisation 10% (2.4), stereo 5% (1.1), memory copies 3% (0.7). The IMDCT keeps its i32 path on
-all 22 gate files; damaged data (CVE files, overflowing `big_values`) takes the i64 path.
+all 22 gate files; some damaged data takes the i64 path (2 of the 3 CVE files and 1 of the 3 `huff_bigval_*` files).
 
 ## Known limitations of the frame API (plan 1)
 
