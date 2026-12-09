@@ -68,10 +68,10 @@ long-junk inputs of tools/arm/make_junk.py, 6 kinds (ffmdb, ff, zero, d1, d2, re
   python -P tools/arm/make_junk.py target/arm/junk
   python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V target/arm/r_${V}_junk.json J/*.mp3
   $SB target/arm/r_${V}_stream_junk.json --stream J/*.mp3
-  junk     per API (frame, stream) and kind: (instr(2 MiB) - instr(512 KiB)) / (bytes difference) <= 16, and
-           every call <= 2,000,000 + 16 * file bytes, both lengths; T7 over all of these runs. Not gated, and
-           reported with the cost per candidate header instead (SPEC 7 has no per-candidate term yet, R21):
-           frame d1, stream d1 and d2. Stream rescan is gated against an O(window) term only (<= 100 per byte)
+  junk     per API (frame, stream) and kind: (instr(2 MiB) - instr(512 KiB) - 1,024 * candidate difference) /
+           (bytes difference) <= 16, and every call <= 2,000,000 + 16 * file bytes + 1,024 * candidates
+           (stream only, R22; candidates = positions where a header passes parse_header's field tests), both
+           lengths; T7 over all of these runs. Frame d1 is reported only (its slope is not a SPEC 7 term)
 Every results file must come from the build the gate expects (`variant`, `thumb_code`).
 Stream gates, per variant:
   PCM      the ARM stream's PCM, open and end results, format, duration and skipped count equal those
@@ -106,6 +106,7 @@ RUNS = {'mp3nav_rs_O3': ('r_O3.json', 'r_O3_check.json', 'r_damaged.json', 'r_O3
 GATED = 'mp3nav_rs_O3'
 RMS_GATE, MAX_GATE, T3, T4, T5, T6, T7 = 0.31, 2.0, 23.8, 28.2, 33.8, 24_576, 2_048
 WORK_BASE, WORK_PER_BYTE = 2_000_000, 16
+WORK_PER_CAND = 1_024   # per rejected header candidate, stream API only (SPEC 6.1 Limits, R22)
 SLOPE = 16
 SEEK_FRAMES = 22                 # ruling R19: a seek decodes or drops up to 21 frames, plus its search
 T7_PRIV, T7_MAIN, MEMSIZE = 2_048, 256, 38_312
@@ -316,15 +317,16 @@ def seek_match(r, path, host, targets):
 def call_limits(r, damaged):
     """[(kind, instructions, limit)] per call of a run: SPEC 6.1 Limits (R19 for the seek)."""
     out, prev = [], 0
+    cand = WORK_PER_CAND * r.get('cand', 0)   # set by stream_gates only: the frame API returns at each candidate
     for kind, instr, _stack, _priv, _res, skipped in r['calls']:
         if kind == OPEN:
-            limit = WORK_BASE + WORK_PER_BYTE * r['file_len']
+            limit = WORK_BASE + WORK_PER_BYTE * r['file_len'] + cand
         elif kind == SEEK:
-            limit = WORK_BASE * SEEK_FRAMES + WORK_PER_BYTE * r['file_len']
+            limit = WORK_BASE * SEEK_FRAMES + WORK_PER_BYTE * r['file_len'] + cand
         elif damaged:
-            limit = WORK_BASE * (1 + max(0, skipped - prev)) + WORK_PER_BYTE * r['file_len']
+            limit = WORK_BASE * (1 + max(0, skipped - prev)) + WORK_PER_BYTE * r['file_len'] + cand
         else:
-            limit = WORK_BASE
+            limit = WORK_BASE + cand
         out.append((kind, instr, limit))
         prev = skipped
     return out
@@ -343,19 +345,26 @@ def worst(pairs, kind, damaged):
     return best, over
 
 
-# Slope gate. Kinds whose per-candidate cost is not bounded by 16 instr per byte (a valid header at
-# every third byte is a candidate that costs about 500 instr to reject in the stream layer, and the
-# frame decoder decodes or drops a frame per header) are reported with that cost, not gated, until SPEC 7
-# has a per-candidate term (ruling R21). Stream `rescan` is gated only against an O(window) term.
-JUNK_PENDING = {('frame', 'd1'), ('stream', 'd1'), ('stream', 'd2')}
-RESCAN_GUARD = 100
+# Frame d1 (a valid header every third byte: the frame API decodes or drops a frame per header) stays
+# reported: its calls return at each candidate, so the per-call bound holds, and the slope is not a SPEC 7
+# term (R21, R22).
+JUNK_PENDING = {('frame', 'd1')}
+_mj = None
+
+
+def cands(path_or_bytes):
+    """Header candidates of a file (make_junk.candidates), the term of the stream's per-call bound."""
+    global _mj
+    _mj = _mj or module(HERE / 'make_junk.py')
+    return _mj.candidates(path_or_bytes if isinstance(path_or_bytes, bytes) else pathlib.Path(path_or_bytes).read_bytes())
 
 
 def junk_gates(g, out, v, mj):
     """The slope gate (module docstring) of variant `v`; `mj` is the make_junk module."""
     short = v.removeprefix('mp3nav_rs_')
     gated = [(a, k) for a in ('frame', 'stream') for k in mj.KINDS if (a, k) not in JUNK_PENDING]
-    cand = {'d1': 3, 'd2': 3, 'rescan': len(mj.RESCAN) / 313}
+    data = mj.build()
+    cand = {n: mj.candidates(b) for n, b in data.items()}
     for api, fname, variant in (('frame', f'r_{short}_junk.json', v), ('stream', f'r_{short}_stream_junk.json', v + '_stream')):
         files = load(g, out / fname, variant, False)
 
@@ -384,16 +393,18 @@ def junk_gates(g, out, v, mj):
             if a is None or b is None or b['file_len'] <= a['file_len']:
                 g.gate(label, 'none', '<= 16', False, 'not run')
                 continue
-            slope = (b['total'] - a['total']) / (b['file_len'] - a['file_len'])
-            worst = max((maxcall(r) / (WORK_BASE + WORK_PER_BYTE * r['file_len']), maxcall(r), r['file_len']) for r in (a, b))
-            note = f'worst call {worst[1]} of {WORK_BASE + WORK_PER_BYTE * worst[2]} allowed'
+            c = cand.get(mj.name(kind, '2m'), 0) - cand.get(mj.name(kind, '512k'), 0) if api == 'stream' else 0
+            term = WORK_PER_CAND if api == 'stream' else 0
+            slope = (b['total'] - a['total'] - term * c) / (b['file_len'] - a['file_len'])
+            per = (b['total'] - a['total'] - WORK_PER_BYTE * (b['file_len'] - a['file_len'])) / c if c else 0
+            over = [r for r in (a, b) if maxcall(r) > WORK_BASE + WORK_PER_BYTE * r['file_len']
+                    + term * cand.get(mj.name(kind, '512k' if r is a else '2m'), 0)]
+            worst = max(maxcall(r) for r in (a, b))
+            note = f'worst call {worst}' + (f'; {c} more candidates, {per:.0f} instr each' if c else '')
             if (api, kind) in JUNK_PENDING:
-                g.info(label, f'{slope:.1f}', f'{slope * cand[kind]:.0f} per candidate; pending SPEC 7 term (R21); {note}')
-            elif (api, kind) == ('stream', 'rescan'):
-                g.gate(label, f'{slope:.1f}', f'<= {RESCAN_GUARD}', slope <= RESCAN_GUARD,
-                       f'{slope * cand[kind]:.0f} per candidate, no O(window) term; per-call bound pending SPEC 7 term; {note}')
+                g.info(label, f'{slope:.1f}', f'reported; {note}')
             else:
-                g.gate(label, f'{slope:.1f}', '<= 16', slope <= SLOPE and worst[0] <= 1, note)
+                g.gate(label, f'{slope:.1f}', '<= 16', slope <= SLOPE and not over, note + (f'; over per-call bound' if over else ''))
 
 
 def stream_gates(g, out, v, manifest, spec, paths, host, empty):
@@ -415,6 +426,9 @@ def stream_gates(g, out, v, manifest, spec, paths, host, empty):
                or files[n].get('full') != full or [q['target'] for q in files[n]['seeks']] != list(seeks)]
         g.gate(f'stream {v} {suffix} runs', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad,
                ' '.join(bad))
+        for n in names:     # header candidates of the input, for the per-call bound (R22)
+            if run_ok(files.get(n)) and paths.get(n) is not None:
+                files[n]['cand'] = cands(paths[n])
         runs[suffix] = (files, names, onstack)
 
     # PCM against the host's stream_dump (every run but --check: its input is truncated)
@@ -467,8 +481,8 @@ def stream_gates(g, out, v, manifest, spec, paths, host, empty):
     valid = [(n, files[n]) for s in ('stream', 'stream_l12', 'stream_seek', 'stream_onstack')
              for files, names, _ in (runs[s],) for n in names if run_ok(files.get(n))]
     total = sum(len(runs[s][1]) for s in ('stream', 'stream_l12', 'stream_seek', 'stream_onstack'))
-    for kind, text in ((READ, f'<= {WORK_BASE}'), (OPEN, f'<= {WORK_BASE} + 16 B'),
-                       (SEEK, f'<= {WORK_BASE * SEEK_FRAMES} + 16 B')):
+    for kind, text in ((READ, f'<= {WORK_BASE} + 1024 C'), (OPEN, f'<= {WORK_BASE} + 16 B + 1024 C'),
+                       (SEEK, f'<= {WORK_BASE * SEEK_FRAMES} + 16 B + 1024 C')):
         (instr, name, limit), over = worst(valid, kind, False)
         g.gate(f'SPEC 6.1 {v} {KIND[kind]} instr', instr, text, total and len(valid) == total and not over,
                f'worst {name} (limit {limit}); {len(valid)}/{total} runs' + (f'; over {over}' if over else ''))

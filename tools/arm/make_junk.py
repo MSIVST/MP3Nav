@@ -16,13 +16,28 @@ Deterministic. The frame API skips a run in one call or one call per header, the
 
 usage: python -P tools/arm/make_junk.py OUT_DIR
 """
-import os, pathlib, sys
+import os, pathlib, re, sys
 
 FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES', r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures'))
 SHORT = 512 * 1024
 LENGTHS = {'512k': SHORT, '2m': 4 * SHORT}
 KINDS = ('ffmdb', 'ff', 'zero', 'd1', 'd2', 'rescan')
 RESCAN = b'\xff\xfd\xe0\x00' * 313 + b'\x00' * 5800 + b'\x01'
+
+
+def _cls(ok):
+    return b'[' + b''.join(re.escape(bytes([i])) for i in range(256) if ok(i)) + b']'
+
+
+# Byte positions where a header passes parse_header's field tests: sync, version not reserved, layer not
+# reserved, bitrate index not 0 (free format) or 15, sample-rate index not 3 (SPEC 3). An upper bound on
+# the header candidates a stream call can reject (SPEC 6.1 Limits).
+_HEADER = re.compile(b'(?=\xff' + _cls(lambda b: b & 0xE0 == 0xE0 and (b >> 3) & 3 != 1 and (b >> 1) & 3 != 0)
+                     + _cls(lambda b: (b >> 4) not in (0, 15) and (b >> 2) & 3 != 3) + b'.)', re.S)
+
+
+def candidates(data):
+    return sum(1 for _ in _HEADER.finditer(data))
 
 
 def name(kind, length):
