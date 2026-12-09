@@ -342,6 +342,10 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - for every window size;
     - for every way the read callback splits the data (1 byte at a time, ragged);
     - for callbacks and memory.
+    - One exception, accepted under R9: when zero bytes run to the end of a full window, the
+      frame before them is confirmed. On crafted input, a false sync followed by more zeros than
+      a small window holds can therefore be accepted with one window size and rejected with a
+      larger one.
     A forward-only source differs only where this section says so.
 - **Open:**
   1. **ID3v2 tags at the start** are skipped, any number in a row.
@@ -405,7 +409,12 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - frames not compatible with the first frame (not decoded; the bit reservoir is dropped, as for
       other junk);
     - a frame cut off by the end of the input or of the audio range.
-  - **Not counted:** the tag frame, and the frames dropped during a seek's pre-roll.
+  - **Not counted:**
+    - the tag frame;
+    - the frames dropped during a seek's pre-roll;
+    - after a seek's decoder reset, any frames dropped before the first frame decodes. They are
+      starved by the reset, not damaged. This covers a landing at or after t, which leaves no
+      pre-roll.
   - **After junk:** when a non-zero byte has been skipped, the next frame must be confirmed as at
     open. Otherwise its first byte is junk and the search goes on.
   - **Gapless trim:** with the LAME extension, the output starts at decoded sample D + 529.
@@ -447,7 +456,9 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
       - CBR: k = round((frame offset − first audio frame offset) ÷ A), where A = spf × bitrate ÷
         (8 × rate) is the exact mean frame length.
       - Otherwise k = round(inverse map(frame offset) ÷ spf).
-      - Either way k is at least ⌊t ÷ spf⌋ − 20, so a seek decodes or drops at most 21 frames.
+      - Either way k is at least ⌊t ÷ spf⌋ − 20, so the pre-roll walk decodes or drops at most
+        21 frames. The search before it can also drop incompatible frames; each one is consumed
+        whole, so the per-byte bound covers it.
         Without that floor, a TOC that is not monotone can put k far below t.
     - `tell` after the seek is max(sample, position − (D + 529 if present)).
   - **Accuracy:**
@@ -478,6 +489,15 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - Measured on 2 MiB of such junk: about 500 instructions per rejected candidate through the
       stream, and 53–67 through the frame API, whose calls return at each candidate. Plan 5
       targets the stream's cost.
+    - **Known gap (plan 4).** The stream confirms a frame followed by zero bytes by scanning the
+      zero run, and it remembers one scanned run. Crafted layouts can defeat that memo, so the
+      scan repeats per candidate:
+      - look-aheads alternating between a long run and short ones;
+      - look-aheads moving backwards through one run.
+      On such input a call can exceed this bound by a bounded factor. The final review estimates
+      6–11× on ARM. The cost stays linear in the input; nothing panics and the output is
+      unchanged. Plan 4's bounded-work proof replaces the memo with a scan whose worst case is
+      proven.
 ## 7. Damaged input
 - **Any byte sequence:**
   - No panic (proven by the link) and no out-of-bounds access (safe Rust).
@@ -550,7 +570,7 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
 |---|---|---|
 | 1 | Workspace, Layer III frame decoder (MPEG-1/2/2.5), frame C API, host and ARM test tooling | T1, T2, T6 and §7 pass for Layer III; T3–T5 and T7 meet their interim gates |
 | 2 | Layers I and II | T1, T2 and §7 pass on the Layer I/II fixtures |
-| 3 | Stream API (MP3Nav-compatible, §6.1) | §8's stream checks pass (FFmpeg's sample counts on every valid, container, stream and Layer I/II file; the three stream cases); CBR seeks are sample-exact; all input paths give identical output; on ARM the stream's PCM equals the host's, and T7 and §7 hold for every stream call |
+| 3 | Stream API (MP3Nav-compatible, §6.1) | §8's stream checks pass (FFmpeg's sample counts on every valid, container, stream and Layer I/II file; the three stream cases); CBR seeks are sample-exact; all input paths give identical output; on ARM the stream's PCM equals the host's, and T7 and §7 hold for every stream call on the corpus and the gated junk kinds (crafted zero-run layouts that defeat the confirmation memo are plan 4's, §6.1 Limits) |
 | 4 | Hardening: fuzz campaign, bounded-work proof, malformed corpus | §7 on 24 h of fuzzing |
 | 5 | Speed and size | T3–T5, T7 and T8 final gates |
 | 6 | Firmware: a v46 build with MP3Nav-RS in place of MP3Nav; tested on the unit | hardware listening test |
