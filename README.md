@@ -219,3 +219,9 @@ tools/fuzz/export.sh <frame|stream>                                      # minim
 With `mp3nav-check` in the workspace, `cargo test --workspace` builds `mp3nav-core` with the
 `work` feature (feature unification); the ARM build selects `mp3nav-ffi` alone and never does
 (`cargo tree -p mp3nav-ffi -e features` has no `work`).
+
+Smoke runs on `cdf52e9` (2026-12-10, 600 s × 4 workers per target, WSL): frame 234,609 execs,
+coverage 1,819, corpus 963 files, 0 findings; stream 38,625 execs (each input runs several
+decodes through the oracles), coverage 2,446, corpus 979 files, 0 findings. Minimized exports:
+654 frame and 746 stream files. The 6 h pre-campaign, 24 h campaign and ARM replay are plan 4
+tasks 2 (controller stage) and 5.
