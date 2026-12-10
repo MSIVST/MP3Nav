@@ -11,3 +11,5 @@ pub mod l3;
 pub mod stream;
 pub mod synth;
 pub mod tables;
+#[cfg(feature = "work")]
+pub mod work;

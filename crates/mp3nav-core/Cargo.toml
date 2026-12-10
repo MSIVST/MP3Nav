@@ -4,3 +4,15 @@ description = "Clean-room no_std MPEG audio decoder core"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+
+[features]
+# Per-call work counters (SPEC 7, docs/bounded-work.md); host and fuzz builds only, never ARM.
+work = []
+
+[[test]]
+name = "work"
+required-features = ["work"]
+
+[[example]]
+name = "work_dump"
+required-features = ["work"]

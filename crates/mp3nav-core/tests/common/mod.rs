@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 use std::path::PathBuf;
 
+pub mod junk;
 pub mod l12gen;
 
 pub fn fixtures() -> PathBuf {

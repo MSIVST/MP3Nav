@@ -84,6 +84,9 @@ pub struct Decoder {
     sf: [Scalefactors; 2],
     /// Layers I and II: allocation and scalefactor indices of the current frame.
     side: Side,
+    /// The last `decode_frame` call's work (`work` feature).
+    #[cfg(feature = "work")]
+    counts: crate::work::Work,
 }
 
 /// SPEC T6: decoder state of one stream.
@@ -104,7 +107,17 @@ impl Decoder {
             work: [0; 576],
             sf: [Scalefactors::default(); 2],
             side: Side::default(),
+            #[cfg(feature = "work")]
+            counts: crate::work::Work::default(),
         }
+    }
+
+    /// The work counts of the last `decode_frame` call (SPEC 7, Bounded work): B is the input's
+    /// length, F is 1 when a frame was decoded or dropped, and the search examines the positions
+    /// the sync search visits and the bytes the junk check reads.
+    #[cfg(feature = "work")]
+    pub fn work(&self) -> crate::work::Work {
+        self.counts
     }
 
     /// Drop the reservoir and the filter state (seek or stream change); the next frames that
@@ -130,6 +143,16 @@ impl Decoder {
         // Bytes skipped: those before the frame, or with no sync all but the last 3 (which may
         // start a header).
         let skipped = found.map_or(input.len().saturating_sub(3), |(at, _)| at);
+        #[cfg(feature = "work")]
+        {
+            // The positions the sync search visited, then the bytes the junk check reads (up to
+            // its first non-zero byte).
+            let junk = input.get(..skipped).unwrap_or(&[]);
+            let read = junk.iter().position(|&b| b != 0).map_or(junk.len(), |i| i + 1);
+            let visited = found.map_or(skipped, |(at, _)| at + 1);
+            let (scan, bytes) = ((visited + read) as u64, input.len() as u64);
+            self.counts = crate::work::Work { scan, bytes, ..Default::default() };
+        }
         // Non-zero junk (a frame with a damaged header, other data) breaks the main-data stream:
         // drop the reservoir so the frames that reference what came before it are starved, not
         // misaligned. Zero bytes keep it (SPEC 7, ledger R35).
@@ -142,6 +165,11 @@ impl Decoder {
         let Some(frame) = input.get(at..at + h.frame_len) else {
             return Decode { used: at, result: Err(DecodeError::Truncated) };
         };
+        #[cfg(feature = "work")]
+        {
+            // Decoded or dropped.
+            self.counts.frames = 1;
+        }
         Decode { used: at + h.frame_len, result: self.frame(frame, &h, pcm) }
     }
 

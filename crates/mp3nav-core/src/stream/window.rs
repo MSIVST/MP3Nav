@@ -12,6 +12,11 @@ pub struct Window {
     start: u32,
     end: u32,
     eof: u8,
+    /// Bytes moved by compaction and bytes read, since `begin_work` (`work` feature).
+    #[cfg(feature = "work")]
+    moved: u64,
+    #[cfg(feature = "work")]
+    read: u64,
 }
 
 impl Window {
@@ -23,12 +28,27 @@ impl Window {
         self.eof = 0;
     }
 
-    /// Compacts, then reads from `src` until the buffer is full or the input ends.
+    /// Compacts, then reads from `src` until the buffer is full or the input ends. Does nothing
+    /// when no byte can enter the view: at the end of the input, or when everything up to the
+    /// limit is held. Compacting there would move the held bytes again for each candidate the
+    /// search rejects, for no new byte (`docs/bounded-work.md`).
     pub fn fill(&mut self, buf: &mut [u8], src: &mut dyn Source) {
+        let limit_held = self.limit != 0 && self.offset.saturating_add(u64::from(self.end)) >= self.limit;
+        if self.eof == 0 && !limit_held {
+            self.compact_and_read(buf, src);
+        }
+    }
+
+    /// Moves the held bytes to the front, then reads until the buffer is full or the input ends.
+    fn compact_and_read(&mut self, buf: &mut [u8], src: &mut dyn Source) {
         let cap = buf.len().min(u32::MAX as usize);
         let start = (self.start as usize).min(cap);
         let end = (self.end as usize).clamp(start, cap);
         if start > 0 {
+            #[cfg(feature = "work")]
+            {
+                self.moved += (end - start) as u64;
+            }
             // A byte loop, not copy_within: its range check is a panic path that the size build keeps.
             for i in 0..end - start {
                 let b = buf.get(start + i).copied();
@@ -47,6 +67,10 @@ impl Window {
             };
             if n == 0 {
                 self.eof = 1;
+            }
+            #[cfg(feature = "work")]
+            {
+                self.read += n as u64;
             }
             end += n;
         }
@@ -67,6 +91,24 @@ impl Window {
     pub fn consume(&mut self, n: usize) {
         let s = (self.start as usize).saturating_add(n);
         self.start = s.min(self.end as usize) as u32;
+    }
+
+    /// Bytes held: read and not yet consumed, the limit aside.
+    #[cfg(feature = "work")]
+    pub fn held(&self) -> u64 {
+        u64::from(self.end.saturating_sub(self.start))
+    }
+
+    /// Starts counting a call's work: (moved, read) from here on.
+    #[cfg(feature = "work")]
+    pub fn begin_work(&mut self) {
+        (self.moved, self.read) = (0, 0);
+    }
+
+    /// Bytes moved by compaction and bytes read since `begin_work`.
+    #[cfg(feature = "work")]
+    pub fn work(&self) -> (u64, u64) {
+        (self.moved, self.read)
     }
 
     /// Source offset of `data()[0]`.
@@ -109,7 +151,7 @@ impl Window {
                 if self.eof != 0 {
                     return false;
                 }
-                self.fill(buf, src);
+                self.compact_and_read(buf, src);
                 if self.end == 0 {
                     return false;
                 }

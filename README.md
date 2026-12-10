@@ -6,7 +6,9 @@ Rockbox libMAD, GPL). It keeps MP3Nav's C interface. Licence: MIT OR Apache-2.0.
 **Status (2026-12-09):** plans 1 to 3 implemented: the Layer I, II and III frame decoder (MPEG-1,
 2, 2.5), the C frame API (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`), the stream API
 (`mp3nav_rs.h`, `mp3nav_rs_onstack.h`: open, read, gapless trim, seek), and host and ARM1176 test
-tooling. Every gate passes on ARM1176 (see below).
+tooling. Every gate passes on ARM1176 (see below). Plan 4 (hardening), task 1: the stream's zero-run
+scan is bounded (a table of remembered runs), and the `work` feature counts each call's work against
+the invariants of `docs/bounded-work.md` (host gate `tools/work_checks.py`).
 
 | Document | Content |
 |---|---|
@@ -72,6 +74,17 @@ skipped count equal the host `stream_dump`'s in both builds.
 | Memory | `mp3nav_memsize(8192)` ≤ 38,312 | 35,472 | measured on the target | pass |
 | Stream speed | Reported | 23.26 and 28.15 M instr per audio second on the 128 and 320 kbit/s music (`-s`: 32.84 and 39.44), against 22.97 and 27.77 for the frame API alone: open, reads and the trim add 0.3 to 0.4 M/s | the 2 music excerpts | reported |
 
+Plan 4, task 1 (2026-12-10): the zero-run table and the work counters. Same harness and runs as above;
+the rows that changed, O3 / `-s`:
+
+| Gate | Target | Measured | Files | Result |
+|---|---|---|---|---|
+| Zero-run scan | Stream `alt` and `desc` junk: every call within §7's bound (reported, not gated) | slope 12.5 and 11.6 instr per byte (`-s` 11.7 and 10.8); worst call 0.84 and 0.83 of its limit (`-s` 0.82 and 0.81). Plan 3: 151.4 and 54.8 (150.5 and 54.0), worst call 6.1 and 2.3 times its limit. The stream `zero` kind stays at 16.0 (15.0), worst call 0.94 (0.89) | the 4 `alt` and `desc` inputs, both builds | reported |
+| T7, stream | ≤ 2,048 B per call | open / read / seek 824 / 1,872 / 1,676 (`-s`: 800 / 1,924 / 2,004); `--onstack` private stack 856 / 1,620 / 1,684 (`-s`: 832 / 1,940 / 2,020) | every run | pass |
+| Memory | `mp3nav_memsize(8192)` ≤ 38,312 | 36,256 (+784, the run table) | measured on the target | pass |
+| T8, stream build | Reported | `mp3nav_rs_s_stream` 67,543 (text 50,872, rodata 16,671), +3,480; the frame API builds are unchanged | | reported |
+| Work (host) | Every call: scan ≤ 3B + 64C and moved ≤ 8B + W(F + 2) (`docs/bounded-work.md`); the stream's PCM with the `work` feature equals `stream_dump`'s without it | worst scan 0.68 and worst moved 0.125 of the limit; PCM equal on every stream run | `tools/work_checks.py`: every fixture directory and the Layer I/II set (110), the 16 junk inputs, the 2 music excerpts, the HydrogenAudio pack (227 files); frame API, and the stream at 4,096 and 8,192 B with 3 seeks | pass |
+
 The ARM PCM equals the host `decode_raw` PCM on all 22 Layer III files and all 42 Layer I/II files, in both builds. Layer I/II stack is below Layer III's (static frame sizes from disassembly, not measured: `mp3nav_frame_decode` 128 B and `frame_l12` 144 B at O3, 112 B and 152 B at `-s`). The Layer III gate files' stack rose from 1,428 to 1,572 B (O3; `-s` 1,804 to 1,884) when `frame_l3` became its own frame in plan 2, and is 1,612 B (`-s` 1,932) in plan 3; the `id3v24_art_footer_vbr2_v1` rise to 1,768 B in the first plan 2 build was the Layer I/II path: four false syncs inside the tag (1 Layer I, 3 Layer II) reached `frame_l12` and its 752 B frame, and it is 1,612 B now. Where the instructions
 go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes added 0.04 M/s):
 synthesis 41% (9.5 M/s), hybrid filter bank 27% (6.2), Huffman and bit reading 13% (3.0),
@@ -131,13 +144,13 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   the stream does not accept the frame there. Measured on 2 MiB of junk with a valid header every third
   byte, the stream spends about 500 instructions per rejected candidate (the frame API 53 to 67, since its
   calls return at each candidate). Only crafted input is that dense: random bytes hold about one valid
-  header per 2,900 bytes. Plan 5 targets the stream's cost. **Known gap (plan 4, SPEC §6.1 "Known gap
-  (plan 4)"):** the stream confirms a frame followed by zeros by scanning the zero run and remembers one
-  scanned run; crafted layouts defeat that memo. On the two layouts in `make_junk.py` (`alt`, look-aheads
-  alternating between a long run and short ones; `desc`, look-aheads moving backwards through one run) a
-  call exceeds the bound by 6.1 times (`alt`) and 2.3 times (`desc`) on the ARM1176 emulator. The cost
-  stays linear in the input, nothing panics and the output is correct; the gates report these two kinds
-  and still check their stack and that they end.
+  header per 2,900 bytes. Plan 5 targets the stream's cost. **Zero-run scan (plan 4, SPEC §6.1
+  Limits):** the stream confirms a frame followed by zeros by scanning the zero run. It remembers up to
+  47 scanned runs of 64 bytes or more, so each zero byte is compared once, plus fewer than 64 bytes per
+  candidate (`docs/bounded-work.md`). Plan 3 remembered one run, and the two layouts in `make_junk.py`
+  (`alt`, look-aheads alternating between a long run and short ones; `desc`, look-aheads moving backwards
+  through one run) took a call to 6.1 and 2.3 times the bound; the worst call is now 0.84 and 0.83 of it
+  (O3; `-s` 0.82 and 0.81). The gates still report these two kinds rather than gate them.
 
 ## Known limitations of the frame API (plans 1 and 2)
 
@@ -172,6 +185,8 @@ cargo test -p mp3nav-core                 # host tests (fixtures: MP3NAV_FIXTURE
 cargo test -p mp3nav-ffi                  # C API argument handling on the host
 python -P tools/precision.py              # host precision gate (T1, T2) against FFmpeg, Layer III and Layer I/II sets
 python -P tools/stream_checks.py          # host stream gate: stream_dump's sample counts against FFmpeg's, Layers I to III
+cargo test --release -p mp3nav-core --features work   # work-counter tests (docs/bounded-work.md)
+python -P tools/work_checks.py            # host work gate: every call's counters (MP3NAV_MUSIC, MP3NAV_HA when set)
 python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
 python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (pinned nightly, Arm GNU 14.2)
 python -P tools/arm/gates.py target/arm --require-music   # ARM gates, after the run_bench.py runs in its docstring

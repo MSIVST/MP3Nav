@@ -469,3 +469,43 @@ fn reused_stream_opens_like_a_fresh_one() {
     }
     assert_eq!(pcm, fresh.pcm);
 }
+
+/// The zero runs a stream remembers outlive its last read, so `open` must forget them. Here the
+/// first file ends in a candidate whose look-ahead lands in zeros running to the end (a run the
+/// stream remembers), and the second has 0x01 bytes there. On a forward-only source `open` does
+/// not seek, so nothing but `open` itself clears what the first file left.
+#[test]
+fn reused_stream_forgets_the_zero_runs() {
+    let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let ending = |fill: u8| {
+        let mut v = tone.clone();
+        v.push(0x01);
+        v.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        v.extend(std::iter::repeat_n(0x55, 413));
+        v.extend(std::iter::repeat_n(fill, 2000));
+        v
+    };
+    let (a, b) = (ending(0x00), ending(0x01));
+    let fresh = stream_all(&b, 8192, Reads::Whole, true, 1152);
+    assert_eq!(fresh.open, Ok(()));
+
+    let mut win = vec![0u8; 8192];
+    let mut s = Box::new(Stream::default());
+    let mut buf = vec![0i16; 1152 * 2];
+    let mut src = source(&a, Reads::Whole, true);
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    while s.read(&mut win, &mut src, &mut buf).expect("read") > 0 {}
+
+    let mut src = source(&b, Reads::Whole, true);
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    let mut pcm = Vec::new();
+    loop {
+        let n = s.read(&mut win, &mut src, &mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        pcm.extend_from_slice(&buf[..n * 2]);
+    }
+    assert_eq!((pcm.len(), s.skipped_frames()), (fresh.pcm.len(), fresh.skipped));
+    assert!(pcm == fresh.pcm);
+}
