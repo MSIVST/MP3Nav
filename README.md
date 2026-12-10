@@ -10,7 +10,8 @@ tooling. Every gate passes on ARM1176 (see below). Plan 4 (hardening), task 1: t
 scan is bounded (a table of remembered runs), and the `work` feature counts each call's work against
 the invariants of `docs/bounded-work.md` (host gate `tools/work_checks.py`). Task 2: the fuzz
 harness (`crates/mp3nav-check` oracles, `fuzz/` targets, `tools/fuzz/` seeds and WSL runner; see
-Fuzzing below).
+Fuzzing below). Task 3: the malformed set (8,189 generated damaged inputs, `tools/make_malformed.py`)
+and its host gate (`tools/malformed_checks.py`, also over the HydrogenAudio pack with `--ha`).
 
 | Document | Content |
 |---|---|
@@ -225,3 +226,16 @@ coverage 1,819, corpus 963 files, 0 findings; stream 38,625 execs (each input ru
 decodes through the oracles), coverage 2,446, corpus 979 files, 0 findings. Minimized exports:
 654 frame and 746 stream files. The 6 h pre-campaign, 24 h campaign and ARM replay are plan 4
 tasks 2 (controller stage) and 5.
+
+The malformed set (`tools/make_malformed.py --count`, 8,189 files from 63 bases: cuts, ID3v2 and
+APEv2 tag damage, Xing/LAME field damage, first-frame header field mutations) passes
+`tools/malformed_checks.py` (`MALFORMED GATE PASS`: `check_files --both` and `work_dump` at both
+windows with the three seeks, no findings). Over the HydrogenAudio pack (`--ha`, 227 files) the
+checks pass too; precision against FFmpeg (reported, not gated): 197 files compared, median RMS
+0.2887 LSB, median max 1 LSB. Of the 19 files over 1 LSB RMS, 16 are comparison lag artifacts
+(periodic channel-mode/bonus tones whose silent middle segment misaligns `compare()`'s channel-0
+correlation; at the other channel's lag both channels match to 0.3 LSB), 2 are stream-damage
+files whose frame acceptance differs by design, and `10_signal_stress-low_freq_20hz_31hz.mp3`
+(RMS 150, max 254) is genuinely larger at very low frequencies. 30 files are not comparable
+(free-format, empty/tag-only, and too-short gapless tracks). These are for the controller to
+judge; none was fixed in task 3.
