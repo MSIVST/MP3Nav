@@ -33,7 +33,8 @@ impl Window {
     /// limit is held. Compacting there would move the held bytes again for each candidate the
     /// search rejects, for no new byte (`docs/bounded-work.md`).
     pub fn fill(&mut self, buf: &mut [u8], src: &mut dyn Source) {
-        let limit_held = self.limit != 0 && self.offset.saturating_add(u64::from(self.end)) >= self.limit;
+        let limit_held =
+            self.limit_end().is_some_and(|lim| self.offset.saturating_add(u64::from(self.end)) >= lim);
         if self.eof == 0 && !limit_held {
             self.compact_and_read(buf, src);
         }
@@ -81,8 +82,8 @@ impl Window {
     pub fn data<'b>(&self, buf: &'b [u8]) -> &'b [u8] {
         let start = self.start as usize;
         let mut end = (self.end as usize).min(buf.len());
-        if self.limit != 0 {
-            let room = self.limit.saturating_sub(self.pos());
+        if let Some(lim) = self.limit_end() {
+            let room = lim.saturating_sub(self.pos());
             end = end.min(start.saturating_add(usize::try_from(room).unwrap_or(usize::MAX)));
         }
         buf.get(start..end).unwrap_or(&[])
@@ -116,14 +117,24 @@ impl Window {
         self.offset.saturating_add(u64::from(self.start))
     }
 
-    /// Sets the end of the audio range; `None` removes it.
+    /// Sets the end of the audio range; `None` removes it. `Some(0)` is the limit at offset 0
+    /// (nothing more is ever read), distinct from `None`: `limit` stores `end + 1` (0 = no
+    /// limit), so `Some(u64::MAX)` behaves as `u64::MAX - 1`.
     pub fn set_limit(&mut self, end: Option<u64>) {
-        self.limit = end.unwrap_or(0);
+        self.limit = match end {
+            None => 0,
+            Some(e) => e.saturating_add(1),
+        };
+    }
+
+    /// The stored limit as an audio-range end.
+    fn limit_end(&self) -> Option<u64> {
+        (self.limit != 0).then(|| self.limit - 1)
     }
 
     /// Nothing unread (within the limit) and no more input.
     pub fn at_end(&self) -> bool {
-        let at_limit = self.limit != 0 && self.pos() >= self.limit;
+        let at_limit = self.limit_end().is_some_and(|lim| self.pos() >= lim);
         at_limit || (self.start >= self.end && self.eof != 0)
     }
 

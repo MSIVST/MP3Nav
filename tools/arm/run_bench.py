@@ -254,7 +254,7 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
     duration = signed(dur_hi) * (1 << 32) + dur_lo
     tells = x[18:26]
     pcm = bytes(uc.mem_read(OUT, samples * 2))
-    calls, seeks_out, cur, off, skipped = [], [], None, 0, 0
+    calls, seeks_out, cur, off, skipped, prev_sk = [], [], None, 0, 0, 0
     full_len, full_hash = 0, hashlib.sha256()
     for i in range(1, len(marks)):
         seq, kind, res, sk, n_instr, depth, pdepth = marks[i]
@@ -264,7 +264,11 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
         if cur is None and kind != MARK_SEEK:
             skipped = sk                                       # after open and the reads to the end, before any seek
         if kind == MARK_SEEK:
-            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'tell': tells[len(seeks_out)], 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
+            # Frames dropped by this seek itself (the skipped counter is cumulative and this
+            # run read to the end before seeking; the host's seek_skipped, seek-first, is the
+            # same quantity).
+            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'tell': tells[len(seeks_out)],
+                   'skipped': sk - prev_sk, 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
             seeks_out.append(cur)
         elif kind == MARK_READ:
             if res > 0:
@@ -278,6 +282,7 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
                     cur['samples'] += res
             if cur is not None:
                 cur['reads'].append(res)
+        prev_sk = sk
     for ph in seeks_out:
         ph['sha256'] = ph.pop('h').hexdigest()
     return {'rc': rc, 'stream': True, 'full': full, 'onstack': onstack, 'open_rc': open_rc, 'end_rc': end_rc,

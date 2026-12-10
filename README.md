@@ -12,6 +12,11 @@ the invariants of `docs/bounded-work.md` (host gate `tools/work_checks.py`). Tas
 harness (`crates/mp3nav-check` oracles, `fuzz/` targets, `tools/fuzz/` seeds and WSL runner; see
 Fuzzing below). Task 3: the malformed set (8,189 generated damaged inputs, `tools/make_malformed.py`)
 and its host gate (`tools/malformed_checks.py`, also over the HydrogenAudio pack with `--ha`).
+Task 4: the carry-forwards from plans 1–3 (null empty frame input is TRUNCATED, an APEv2 footer
+claiming under 32 bytes is not a tag, `Window` limit 0 ends at once, `stream_dump` reports each
+call's C result, the frame after an incompatible one needs confirming) plus the missing pinning
+tests; `stream_checks.py` takes its channel count from ffprobe and the ARM seek gate compares
+post-seek skipped counts.
 
 | Document | Content |
 |---|---|

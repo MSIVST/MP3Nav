@@ -79,7 +79,9 @@ fn container_counts_match_manifest() {
 
 #[test]
 fn stream_pcm_equals_frame_decoder_trimmed() {
-    for (name, path) in stream_fixtures() {
+    let files = stream_fixtures();
+    assert_eq!(files.len(), 25, "16 valid + 8 container + 1 stream fixtures");
+    for (name, path) in files {
         let data = read(&path);
         let (want, ch) = reference(&data);
         let o = clean(&data);
@@ -105,7 +107,9 @@ fn input_paths_are_identical() {
     combos.push((8192, Reads::Whole, true, 1152));
     combos.push((4096, Reads::One, true, 1));
     combos.push((65536, Reads::Ragged, true, 7));
-    for (name, path) in stream_fixtures() {
+    let files = stream_fixtures();
+    assert_eq!(files.len(), 25, "16 valid + 8 container + 1 stream fixtures");
+    for (name, path) in files {
         let data = read(&path);
         let base = stream_all(&data, 8192, Reads::Whole, false, 1152);
         assert_eq!(base.open, Ok(()), "{name}");
@@ -131,7 +135,10 @@ fn input_paths_are_identical() {
 
 #[test]
 fn zero_gaps_give_clean_output() {
-    for (name, path) in stream_fixtures().into_iter().filter(|(n, _)| n.starts_with("valid/")) {
+    let files: Vec<_> =
+        stream_fixtures().into_iter().filter(|(n, _)| n.starts_with("valid/")).collect();
+    assert_eq!(files.len(), 16, "16 valid fixtures");
+    for (name, path) in files {
         let data = read(&path);
         let mut gapped = Vec::new();
         let frames = frame_offsets(&data);
@@ -309,6 +316,53 @@ fn dropped_frames_keep_the_end_trim() {
     let before = (39 * 1152 - 1105) * 2;
     assert!(o.pcm[..before] == want.pcm[..before]);
     assert_eq!(o.tell, 88_200);
+}
+
+#[test]
+fn ape_size_under_32_is_not_a_tag() {
+    // A footer claiming a size below the footer's own 32 bytes is not a tag: the bytes decode
+    // as what they are (junk after the tone), with the tone's duration, PCM and skips.
+    // An exact-duration base (Info tag), so the outcome does not turn on how the estimated
+    // duration would count the footer's bytes as audio.
+    let base = fixture("container/lame_cbr128_stereo.mp3");
+    let want = clean(&base);
+    assert!(want.exact);
+    let mut footer = ape(&[], false);
+    footer[12..16].copy_from_slice(&16u32.to_le_bytes());
+    let mut data = base.clone();
+    data.extend_from_slice(&footer);
+    let o = clean(&data);
+    assert_eq!(o.open, Ok(()));
+    assert_eq!((o.duration, o.exact, o.skipped), (want.duration, want.exact, want.skipped));
+    assert!(o.pcm == want.pcm);
+}
+
+#[test]
+fn incompatible_frame_marks_junk() {
+    // R8a: after an incompatible frame is dropped, the next frame must be confirmed (SPEC 6.1,
+    // After junk). A false sync right after the incompatible frame is therefore rejected by
+    // the search instead of being decoded as a (bad) frame: it takes no slot and is not counted.
+    let base = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let l2 = fixture("valid/l2_m1_192_stereo_sweep.mp3");
+    let (loff, lh) = frame_offsets(&l2)[2];
+    let (at, _) = frame_offsets(&base)[21];
+    let mut fake = vec![0xFF, 0xFB, 0x90, 0x64];
+    fake.resize(417, 0x55);
+    let mut data = base[..at].to_vec();
+    data.extend_from_slice(&l2[loff..loff + lh.frame_len]);
+    data.extend_from_slice(&fake);
+    data.extend_from_slice(&[0x55; 32]);
+    data.extend_from_slice(&base[at..]);
+    let a = clean(&base);
+    let b = clean(&data);
+    assert_eq!(b.open, Ok(()));
+    assert!(b.pcm[..21 * 1152 * 2] == a.pcm[..21 * 1152 * 2]);
+    // The incompatible frame, one frame starved by the reservoir drop the junk search causes,
+    // and one more counted skip take two slots between them; the fake sync is rejected by the
+    // search and counted nowhere. Without the junk marking it is decoded and dropped as BAD:
+    // skipped 4 and three slots lost.
+    assert_eq!(b.skipped, 3);
+    assert_eq!(b.count(), a.count() - 2 * 1152);
 }
 
 #[test]
@@ -508,4 +562,144 @@ fn reused_stream_forgets_the_zero_runs() {
     }
     assert_eq!((pcm.len(), s.skipped_frames()), (fresh.pcm.len(), fresh.skipped));
     assert!(pcm == fresh.pcm);
+}
+
+#[test]
+fn first_frame_limit_counts_bytes_after_the_tags() {
+    // The first frame's header must fit in the first 65,536 bytes after the ID3v2 tags:
+    // 65,532 junk bytes open, 65,533 are FORMAT, with or without a tag in front (plan 4,
+    // task 4).
+    let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let want = clean(&tone);
+    for n in [65_532usize, 65_533] {
+        let mut data = vec![0x55u8; n];
+        data.extend_from_slice(&tone);
+        let o = clean(&data);
+        if n == 65_532 {
+            assert_eq!(o.open, Ok(()), "{n} junk bytes");
+            assert!(o.pcm == want.pcm, "{n} junk bytes");
+        } else {
+            assert_eq!(o.open, Err(StreamError::Format), "{n} junk bytes");
+        }
+        let mut tagged = id3v2(4, &[], false);
+        tagged.resize(tagged.len() + n, 0x55);
+        tagged.extend_from_slice(&tone);
+        let o = clean(&tagged);
+        if n == 65_532 {
+            assert_eq!(o.open, Ok(()), "tag + {n} junk bytes");
+            assert!(o.pcm == want.pcm, "tag + {n} junk bytes");
+        } else {
+            assert_eq!(o.open, Err(StreamError::Format), "tag + {n} junk bytes");
+        }
+    }
+}
+
+/// A source of one repeated frame, `len` bytes long (past 4 GiB in the test below).
+struct Repeat {
+    frame: Vec<u8>,
+    len: u64,
+    pos: u64,
+}
+
+impl mp3nav_core::stream::source::Source for Repeat {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let mut done = 0usize;
+        while done < buf.len() && self.pos < self.len {
+            let at = (self.pos as usize) % self.frame.len();
+            let n = (self.frame.len() - at).min(buf.len() - done).min((self.len - self.pos) as usize);
+            if let (Some(d), Some(s)) = (buf.get_mut(done..done + n), self.frame.get(at..at + n)) {
+                d.copy_from_slice(s);
+            }
+            done += n;
+            self.pos += n as u64;
+        }
+        done
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+
+    fn seek(&mut self, pos: u64) -> bool {
+        if pos <= self.len {
+            self.pos = pos;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[test]
+fn stream_offsets_past_4_gib() {
+    // A stream over a source longer than 4 GiB: open, the first reads and a seek to the last
+    // frame all work with u64 offsets (plan 4, task 4).
+    let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let (off, h) = frame_offsets(&tone)[0];
+    let frame = tone[off..off + h.frame_len].to_vec();
+    let mut dec = Box::new(Decoder::new());
+    let mut want = vec![0i16; 2304];
+    let (n, _) = dec.decode_frame(&frame, &mut want).result.expect("the frame decodes");
+    want.truncate(n * 2);
+    let len = (1u64 << 32) + 10 * frame.len() as u64;
+    let mut src = Repeat { frame, len, pos: 0 };
+    let mut win = vec![0u8; 8192];
+    let mut s = Box::new(Stream::default());
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    assert_eq!((s.channels(), s.rate()), (2, 44_100));
+    let duration = s.duration().expect("seekable: estimated");
+    assert!(duration > (1u64 << 32) / 2, "duration {duration}");
+    let mut pcm = vec![0i16; 2304];
+    assert_eq!(s.read(&mut win, &mut src, &mut pcm), Ok(1152));
+    assert_eq!(&pcm[..want.len()], &want[..]);
+    // Decoding the same frame again and again reaches the steady state the seek's pre-roll
+    // (up to 10 frames) reaches before the landing frame.
+    for _ in 0..12 {
+        let (n2, _) = dec.decode_frame(&src.frame, &mut want).result.expect("the frame decodes again");
+        assert_eq!(n2, 1152);
+    }
+    // Seek to the last frame: the landing offset is past 4 GiB.
+    assert_eq!(s.seek(&mut win, &mut src, duration - 1152), Ok(()));
+    let tell = s.tell();
+    assert!(tell.abs_diff(duration - 1152) <= 1152, "tell {tell}, duration {duration}");
+    let n = s.read(&mut win, &mut src, &mut pcm).expect("read");
+    assert!(n > 0 && n <= 1152, "read {n}");
+    // The estimated duration lands mid-frame: what reads out is the steady frame's tail.
+    let skip = (1152 - n as usize) * 2;
+    assert_eq!(&pcm[..n as usize * 2], &want[skip..skip + n as usize * 2]);
+}
+
+#[test]
+fn seek_past_end_source_ends_cleanly() {
+    // A seekable source that accepts seeks past the end: the stream still ends cleanly, and a
+    // seek clamped to the duration reads 0 (plan 4, task 4).
+    let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
+    let want = clean(&tone);
+    let mut win = vec![0u8; 8192];
+    let mut s = Box::new(Stream::default());
+    let mut src = SeekPastEnd { data: &tone, pos: 0 };
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    let mut pcm = Vec::new();
+    let mut buf = vec![0i16; 2304];
+    loop {
+        let n = s.read(&mut win, &mut src, &mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        pcm.extend_from_slice(&buf[..n as usize * 2]);
+    }
+    assert!(pcm == want.pcm);
+    assert_eq!(s.seek(&mut win, &mut src, u64::MAX), Ok(()));
+    // Clamped to the estimated duration, which can sit a couple of samples before the last
+    // decoded sample: those read out, then the end is clean.
+    let mut rest = Vec::new();
+    loop {
+        let n = s.read(&mut win, &mut src, &mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        rest.extend_from_slice(&buf[..n as usize * 2]);
+    }
+    assert!(rest.len() <= 1152 * 2, "rest {} samples", rest.len() / 2);
+    assert!(want.pcm.ends_with(&rest), "post-seek PCM is the tail of the full decode");
 }

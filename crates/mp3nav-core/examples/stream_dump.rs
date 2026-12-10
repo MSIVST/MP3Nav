@@ -1,9 +1,10 @@
 //! `stream_dump IN OUT.pcm [--window N] [--reads whole|one|ragged] [--forward] [--capacity N] [--seek SAMPLE]`:
 //! opens IN as a stream, writes the interleaved s16le PCM of every `read` to OUT.pcm and prints
-//! one JSON line: `open` and `end` (the last `read`) as the C values (0 = ok, -1 format,
-//! -2 unsupported, -3 decode, -4 argument), `channels`, `rate`, `duration` (-1 unknown), `exact`,
-//! `samples` (per channel) and `skipped`. With `--seek`, the stream seeks to SAMPLE after open and
-//! reads from there to the end; `seek` (same codes) is added to the line.
+//! one JSON line: `open` and `end` (the last `read`) as the call's C result (samples for `Ok(n)`,
+//! -1 format, -2 unsupported, -3 decode, -4 argument), `channels`, `rate`, `duration` (-1 unknown),
+//! `exact`, `samples` (per channel) and `skipped`. With `--seek`, the stream seeks to SAMPLE after
+//! open and reads from there to the end; `seek` (same codes), `seek_tell` (`tell()` right after
+//! the seek) and `seek_skipped` (`skipped_frames()` right after the seek) are added to the line.
 #[path = "../tests/common/mod.rs"]
 mod common;
 
@@ -12,7 +13,7 @@ use mp3nav_core::stream::StreamError;
 
 fn code(r: Result<usize, StreamError>) -> i32 {
     match r {
-        Ok(_) => 0,
+        Ok(n) => n as i32,
         Err(StreamError::Format) => -1,
         Err(StreamError::Unsupported) => -2,
         Err(StreamError::Decode) => -3,
@@ -73,6 +74,11 @@ fn main() {
         o.count(),
         o.skipped,
         code(o.end),
-        seek.map_or(String::new(), |_| format!(",\"seek\":{},\"seek_tell\":{}", code(seeked.map(|_| 0)), o.seek_tell)),
+        seek.map_or(String::new(), |_| format!(
+            ",\"seek\":{},\"seek_tell\":{},\"seek_skipped\":{}",
+            code(seeked.map(|_| 0)),
+            o.seek_tell,
+            o.seek_skipped
+        )),
     );
 }

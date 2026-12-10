@@ -245,6 +245,36 @@ impl<S: Source> Source for FailingSeek<S> {
 use mp3nav_core::stream::source::MemorySource;
 use mp3nav_core::stream::{Stream, StreamError};
 
+/// A seekable source that accepts seeks past the end (reads there give 0 bytes).
+pub struct SeekPastEnd<'a> {
+    pub data: &'a [u8],
+    pub pos: u64,
+}
+
+impl Source for SeekPastEnd<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let rest = usize::try_from(self.pos)
+            .ok()
+            .and_then(|p| self.data.get(p..))
+            .unwrap_or(&[]);
+        let n = rest.len().min(buf.len());
+        if let (Some(d), Some(s)) = (buf.get_mut(..n), rest.get(..n)) {
+            d.copy_from_slice(s);
+        }
+        self.pos += n as u64;
+        n
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+
+    fn seek(&mut self, pos: u64) -> bool {
+        self.pos = pos;
+        true
+    }
+}
+
 /// How the read callback splits the data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reads {
@@ -270,6 +300,8 @@ pub struct Out {
     pub tell: u64,
     /// `tell()` right after the seek of `stream_seek_all` (0 without one).
     pub seek_tell: u64,
+    /// `skipped_frames()` right after that seek, before any post-seek read (0 without one).
+    pub seek_skipped: u32,
 }
 
 impl Out {
@@ -319,12 +351,14 @@ pub fn stream_seek_all(
         end: Ok(0),
         tell: 0,
         seek_tell: 0,
+        seek_skipped: 0,
     };
     let mut seeked = Ok(());
     if open.is_ok() {
         if let Some(t) = seek {
             seeked = s.seek(&mut win, &mut src, t);
             out.seek_tell = s.tell();
+            out.seek_skipped = s.skipped_frames();
         }
         let mut buf = vec![0i16; capacity * s.channels() as usize];
         for _ in 0..(data.len() + 16) * 1152 {

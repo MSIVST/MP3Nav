@@ -40,6 +40,15 @@ def ffmpeg_samples(path, channels):
     return len(raw) // (2 * channels)
 
 
+def ffprobe_channels(path):
+    """The channel count FFmpeg decodes the file to, from ffprobe (not from stream_dump, whose
+    count is part of what is being checked)."""
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                          'stream=channels', '-of', 'csv=p=0', str(path)],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    return int(out.split(',')[-1])
+
+
 def main():
     exe = build()
     precision.l12_files()
@@ -67,7 +76,7 @@ def main():
                 print(f'{name:48} FAIL stream_dump: {res.stderr.strip()!r}')
                 continue
             try:
-                want = ffmpeg_samples(path, s['channels'] or 1)
+                want = ffmpeg_samples(path, ffprobe_channels(path))
             except subprocess.CalledProcessError as e:
                 ok = False
                 print(f'{name:48} FAIL FFmpeg cannot decode it: {e.stderr!r}')

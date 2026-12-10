@@ -36,9 +36,12 @@ pub fn trailing_tags_len(tail: &[u8], file_len: u64) -> u64 {
         if let Some(f) = tail.get(end - 32..end) {
             if f.get(..8) == Some(b"APETAGEX") {
                 let size = u64::from(le32(f, 12).unwrap_or(0));
-                let flags = le32(f, 20).unwrap_or(0);
-                let header = if flags & 0x8000_0000 != 0 { 32 } else { 0 };
-                total = total.saturating_add(size).saturating_add(header);
+                // A size below the footer's own 32 bytes is not a tag (plan 4, task 4).
+                if size >= 32 {
+                    let flags = le32(f, 20).unwrap_or(0);
+                    let header = if flags & 0x8000_0000 != 0 { 32 } else { 0 };
+                    total = total.saturating_add(size).saturating_add(header);
+                }
             }
         }
     }

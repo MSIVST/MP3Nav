@@ -80,9 +80,10 @@ pub unsafe extern "C" fn mp3nav_frame_reset(d: *mut Decoder) {
 /// `MP3NAV_FRAME_*` code; `ARG` when a pointer is null or misaligned (`info` may be null).
 ///
 /// # Safety
-/// `d` is a decoder from `mp3nav_frame_init`; `input` points to `avail` readable bytes, `used` to
-/// a `size_t`, `pcm` to `capacity` writable shorts, and `info` is null or points to a
-/// `mp3nav_frame_info`. None of them overlaps another or the decoder memory.
+/// `d` is a decoder from `mp3nav_frame_init`; `input` points to `avail` readable bytes (null only
+/// with `avail` 0, the empty input), `used` to a `size_t`, `pcm` to `capacity` writable shorts,
+/// and `info` is null or points to a `mp3nav_frame_info`. None of them overlaps another or the
+/// decoder memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mp3nav_frame_decode(
     d: *mut Decoder,
@@ -99,10 +100,15 @@ pub unsafe extern "C" fn mp3nav_frame_decode(
     // SAFETY: `used` is non-null and aligned, and points to a size_t (caller contract).
     let used = unsafe { &mut *used };
     *used = 0;
-    if d.is_null()
-        || !d.is_aligned()
-        || input.is_null()
-        || pcm.is_null()
+    if d.is_null() || !d.is_aligned() {
+        return MP3NAV_FRAME_ARG;
+    }
+    // SPEC 6: a null `in` with `avail` 0 is the empty input (TRUNCATED, used already 0); with
+    // `avail` > 0 it is ARG. Checked before `pcm` is touched.
+    if input.is_null() {
+        return if avail == 0 { MP3NAV_FRAME_TRUNCATED } else { MP3NAV_FRAME_ARG };
+    }
+    if pcm.is_null()
         || !pcm.is_aligned()
         || !info.is_aligned()
         || avail > isize::MAX as usize
@@ -369,5 +375,69 @@ mod tests {
             frames += 1;
         }
         assert!(frames > 50, "{frames} frames");
+    }
+
+    unsafe extern "C" fn run_here(
+        job: stream::JobFn,
+        arg: *mut c_void,
+        _stack: *mut c_void,
+        _words: c_ulong,
+    ) {
+        unsafe { job(arg) }
+    }
+
+    /// SPEC 6: `in` null with `avail` 0 is the empty input (TRUNCATED, used 0); with `avail` > 0
+    /// it is ARG. The onstack variant reports the same.
+    #[test]
+    fn null_empty_input_is_truncated() {
+        let mut m = memory();
+        let d = unsafe { mp3nav_frame_init(m.as_mut_ptr().cast(), MEMSIZE) };
+        let mut pcm = vec![0i16; 2 * 1152];
+        let mut used = 99usize;
+        unsafe {
+            assert_eq!(
+                mp3nav_frame_decode(d, ptr::null(), 0, &mut used, pcm.as_mut_ptr(), pcm.len(), ptr::null_mut()),
+                MP3NAV_FRAME_TRUNCATED
+            );
+            assert_eq!(used, 0);
+            assert_eq!(
+                mp3nav_frame_decode(d, ptr::null(), 5, &mut used, pcm.as_mut_ptr(), pcm.len(), ptr::null_mut()),
+                MP3NAV_FRAME_ARG
+            );
+            assert_eq!(used, 0);
+            let mut stack = [0u64; 64];
+            assert_eq!(
+                mp3nav_frame_decode_onstack(
+                    Some(run_here),
+                    stack.as_mut_ptr().cast(),
+                    stack.len() as c_ulong,
+                    d,
+                    ptr::null(),
+                    0,
+                    &mut used,
+                    pcm.as_mut_ptr(),
+                    pcm.len(),
+                    ptr::null_mut(),
+                ),
+                MP3NAV_FRAME_TRUNCATED
+            );
+            assert_eq!(used, 0);
+            assert_eq!(
+                mp3nav_frame_decode_onstack(
+                    Some(run_here),
+                    stack.as_mut_ptr().cast(),
+                    stack.len() as c_ulong,
+                    d,
+                    ptr::null(),
+                    5,
+                    &mut used,
+                    pcm.as_mut_ptr(),
+                    pcm.len(),
+                    ptr::null_mut(),
+                ),
+                MP3NAV_FRAME_ARG
+            );
+            assert_eq!(used, 0);
+        }
     }
 }

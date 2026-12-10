@@ -77,8 +77,9 @@ Every results file must come from the build the gate expects (`variant`, `thumb_
 Stream gates, per variant:
   PCM      the ARM stream's PCM, open and end results, format, duration and skipped count equal those
            of the host `stream_dump` on every file of every run above except --check (truncated
-           input); the PCM of each seek's 4 reads equals the prefix of `stream_dump --seek T`, and `mp3nav_tell` right
-           after the seek equals its `seek_tell`; the
+           input); the PCM of each seek's 4 reads equals the prefix of `stream_dump --seek T`, `mp3nav_tell` right
+           after the seek equals its `seek_tell`, and the frames the seek itself dropped equal its
+           `seek_skipped`; the
            --onstack and Thumb runs equal the plain runs of the same files
   T7       open, read and seek each <= 2,048 B in every run; in --onstack runs the private stack
            <= 2,048 B and the main stack <= 256 B, both measured per call below stream_main's SP
@@ -300,7 +301,8 @@ def full_match(r, path, host):
 
 
 def seek_match(r, path, host, targets):
-    """Every seek of a run: its result and the PCM of its 4 reads equal stream_dump --seek T's prefix."""
+    """Every seek of a run: its result, tell, the frames it dropped (stream_dump's
+    `seek_skipped`, seek-first) and the PCM of its 4 reads equal stream_dump --seek T's."""
     if run_ok(r) and r['open_rc'] != 0:          # no stream, no seeks: the host's open fails the same way
         h, _ = host.run(path)
         return h is not None and h['open'] == r['open_rc'] and not r['seeks']
@@ -310,7 +312,7 @@ def seek_match(r, path, host, targets):
         h, pcm = host.run(path, q['target'])
         n = q['samples'] * r['channels'] * 2
         if h is None or q['rc'] != h['seek'] or len(pcm) < n or hashlib.sha256(pcm[:n]).hexdigest() != q['sha256'] \
-                or q['tell'] != h['seek_tell']:
+                or q['tell'] != h['seek_tell'] or q.get('skipped') != h.get('seek_skipped'):
             return False
         reads = q['reads']
         if q['rc'] == 0 and not ((len(reads) == 4 and all(x > 0 for x in reads)) or
