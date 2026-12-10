@@ -34,7 +34,9 @@ os.environ['MP3NAV_FIXTURES'] = str(FIXTURES)
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools' / 'arm'))
 import make_junk  # noqa: E402
-import precision  # noqa: E402
+
+# tools/precision.py is imported lazily, only to regenerate the Layer I/II set: it needs numpy
+# (and ffmpeg), which the WSL fuzz environment may not have; collecting the set needs neither.
 
 DIRS = ('valid', 'container', 'stream', 'malformed', 'fuzz', 'cve', 'is_topband')
 MAX_LEN = 32768
@@ -55,11 +57,24 @@ def collect() -> dict:
     for d in DIRS:
         for p in sorted((FIXTURES / d).glob('*.mp3')):
             out[f'{d}-{p.name}'] = p.read_bytes()[:MAX_LEN]
-    files, problems = precision.l12_set()
+    def l12_files():
+        # precision.l12_set's collection and completeness, without importing precision.
+        root = ROOT / 'target' / 'l12'
+        gen = sorted((root / 'gen').glob('*.mp[12]'))
+        tl = sorted((root / 'twolame').glob('*.mp2'))
+        problems = [f'no .{ext} stream in {root / "gen"}' for ext in ('mp1', 'mp2')
+                    if not any(p.suffix == '.' + ext for p in gen)]
+        if len(tl) < 9:  # precision.TWOLAME holds 9 encodes
+            problems.append(f'{len(tl)} of 9 libtwolame encodes in {root / "twolame"}')
+        return sorted((FIXTURES / 'valid').glob('l2_*.mp3')) + gen + tl, problems
+
+    files, problems = l12_files()
     if problems and os.environ.get('MP3NAV_GEN_L12') == '1':
         try:
+            import precision
+
             precision.l12_files()
-            files, problems = precision.l12_set()
+            files, problems = l12_files()
         except Exception as e:  # generation is an optimisation; the l2 fixtures remain
             print(f'seeds: regenerating the Layer I/II set failed ({e}); using what is found', file=sys.stderr)
     if problems:
