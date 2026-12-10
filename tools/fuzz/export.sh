@@ -24,7 +24,7 @@ OUT="$CORPUS/$TARGET"
 mkdir -p "$OUT"
 find "$OUT" -type f -delete
 
-cargo +nightly fuzz build "$TARGET" -- -dict=fuzz/mp3.dict -max_len=32768 -rss_limit_mb=2048 >/dev/null
+cargo +nightly fuzz build "$TARGET" >/dev/null
 BIN=$(find fuzz/target -type f -name "$TARGET" -perm -u=x | head -1)
 if [ -z "$BIN" ]; then
   echo "export.sh: built target $TARGET not found under fuzz/target" >&2
