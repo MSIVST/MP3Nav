@@ -289,7 +289,7 @@ git commit -m "stream: bounded zero-run scan (run table), work counters and thei
     | `b1 & 4` | forward-only source |
     | `(b1 >> 4) & 3` | capacity, in samples per channel: [1, 577, 1152, 4608] |
     | `b1 >> 6` | number of seeks, 0–3 (none on a forward-only source) |
-    | `b2..b8` | three u16 LE values `v`: the target is `u64::MAX` when `v == 0xFFFF`, else `v as u64 * 64` |
+    | `b2..b8` | three u16 LE values `v`: the target is `u64::MAX` when `v == 0xFFFF`, 4,000,000,000 when `v == 0xFFFE`, else `v as u64 * 8` |
 
     Missing bytes read as 0.
   - `mp3nav_check::check_frame(data: &[u8]) -> Result<(), String>`: the frame API over the whole
@@ -347,20 +347,21 @@ In `crates/mp3nav-check/tests/regress.rs`:
 fn settings_reach_every_case() {
     // [0x00, 0x00] → window 4096, whole reads, seekable, capacity 1, no seeks
     // [0x03, 0b1100_0100, 0xFF, 0xFF] → window 8192, forward-only, so 0 seeks although the count is 3
-    // [0x01, 0b1101_0010, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00] → ragged, capacity 577, 3 seeks:
-    //   [u64::MAX, 64, 0]
+    // [0x01, 0b1101_0010, 0xFF, 0xFF, 0x01, 0x00, 0xFE, 0xFF] → ragged, capacity 577, 3 seeks:
+    //   [u64::MAX, 8, 4_000_000_000]
     // [] → all zero; the input is empty
 }
 
 #[test]
 fn fixtures_pass_the_checks() {
-    // Every file of SPEC §8's fixture directories and the Layer I/II set, cut to 32,768 bytes:
+    // Every file of SPEC §8's fixture directories (MP3NAV_FIXTURES, is_topband/ included; the
+    // Layer I/II set is Python-generated and is covered by the seeds and Task 3), cut to 32,768 bytes:
     // through check_frame, and through check_stream under these 6 prefixes:
     //   03 00                     8192, whole, seekable, capacity 1, no seeks
-    //   03 F0 10 00 D5 01 FF FF   8192, whole, seekable, capacity 4608, 3 seeks: 1024, 30016, u64::MAX
+    //   03 F0 7D 00 A6 0E FE FF   8192, whole, seekable, capacity 4608, 3 seeks: 1000, 30000, 4e9
     //   00 25                     4096, one-byte, forward-only, capacity 1152
-    //   01 52 0F 00               4099, ragged, capacity 577, 1 seek: 960
-    //   02 B0 FF FF 00 01         6144, whole, capacity 4608, 2 seeks: u64::MAX, 16384
+    //   01 52 78 00               4099, ragged, capacity 577, 1 seek: 960
+    //   02 B0 FF FF 00 08         6144, whole, capacity 4608, 2 seeks: u64::MAX, 16384
     //   00 12                     4096, ragged, capacity 577, no seeks
     // (Missing bytes are 0.) Assert at least 60 files.
 }
@@ -374,6 +375,12 @@ fn reproducers_pass_the_checks() {
 
 Put the 6 prefixes and what each decodes to in the report.
 
+Feature unification: with `mp3nav-check` in the workspace, `cargo … --workspace` builds
+`mp3nav-core` with `work`. Show that the ARM build does not:
+- `tools/arm/build_arm.py` selects `mp3nav-ffi` alone;
+- `cargo tree -p mp3nav-ffi -e features` has no `work`;
+- the ARM T7 and code size are unchanged.
+
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `cargo test -p mp3nav-check`
@@ -386,8 +393,9 @@ Expected: FAIL, because the crate does not exist yet.
   `"\xFF\xF5"`, `"\xFF\xFF"`, `"\xFF\xF7"`, …);
 - tag ids: `"ID3"`, `"TAG"`, `"APETAGEX"`, `"Xing"`, `"Info"`, `"LAME"`, `"VBRI"`.
 
-- [ ] **Step 4: Run the host tests and a smoke campaign**
+- [ ] **Step 4: Commit the harness, then run the host tests and a smoke campaign**
 
+`run.sh` fetches a commit, so commit the harness first (Step 6's message). Then:
 - `cargo test --workspace`: everything passes, with 0 warnings.
 - In WSL: `tools/fuzz/run.sh HEAD frame 600 4`, then `tools/fuzz/run.sh HEAD stream 600 4`. Report
   execs/s, coverage, corpus size and findings for each.
@@ -416,7 +424,8 @@ DONE_WITH_CONCERNS; they go to Task 6.
 git commit -m "fuzz: mp3nav-check oracles, frame and stream targets, seeds and WSL runner"
 ```
 
-Each fix gets its own commit: `fix: <what> (fuzz <target>)`.
+This commit is made in Step 4, before the smoke run. Each fix gets its own commit:
+`fix: <what> (fuzz <target>)`.
 
 ---
 
@@ -467,7 +476,8 @@ Expected: the self-check passes. Report the gate's first result as it stands, be
 - [ ] **Step 3: Fix what it finds**
 
 Handle each root cause as in Task 2, Step 5. The reproducer gets the 8-byte settings prefix that
-recreates the failing run (for example `03 C0 …` for window 8192 with its seeks) and goes in
+recreates the failing run (for example `03 F0 7D 00 A6 0E FE FF` for window 8192, whole reads and the
+seeks 1000, 30000 and 4,000,000,000) and goes in
 `fuzz/regress/stream/`; frame-API findings go in `fuzz/regress/frame/`. Fix at most 3 root causes
 here, and list any more.
 
@@ -565,6 +575,7 @@ git commit -m "harden: null empty input, APE size < 32, limit 0, stream_dump cod
   - `tools/arm/gates.py`: drop `('stream', 'alt')` and `('stream', 'desc')` from `JUNK_PENDING`, so
     they are gated;
   - `tools/arm/run_bench.py` and the adapters, if batching is needed;
+  - `crates/mp3nav-check/examples/check_files.rs`: add `--print-settings`;
   - `README.md` and `PROVENANCE.md`.
 
 **Interfaces:**
