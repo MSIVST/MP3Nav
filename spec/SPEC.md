@@ -1,12 +1,13 @@
 # MP3Nav-RS specification
 
-Version 0.5, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+Version 0.6, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
 plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 complete (branch
-`plan3-stream-api`, stacked on plan 2); plan 4 next.
+`plan3-stream-api`, stacked on plan 2); plan 4 in progress (branch `plan4-hardening`, stacked on plan 3).
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
 0.5 specifies the stream API (§6.1, §7, §8, §9) for plan 3.
+0.6 specifies hardening (§6, §6.1 Limits, §7, §8, §9) for plan 4.
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -260,6 +261,8 @@ int mp3nav_frame_decode_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigne
   - Writes interleaved PCM and returns samples per channel (> 0), or a negative code.
   - `*used` is always set. It is ≥ 1 for every result except `TRUNCATED` and `ARG`, so a caller that
     advances by `*used` always makes progress.
+  - `in` null with `avail` 0 is an empty input: `TRUNCATED`, `*used` = 0. `in` null with `avail` > 0
+    is `ARG`. (MP3Nav's header does not say; a null pointer for an empty range is the C convention.)
   - `info` (if not null) is filled for every result > 0.
   - `version` is 0 = MPEG-1, 1 = MPEG-2, 2 = MPEG-2.5. `rate` is in Hz and `bitrate` in bit/s.
   - 2 × 1152 shorts of `capacity` always suffice.
@@ -490,15 +493,15 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     - Measured on 2 MiB of such junk: about 500 instructions per rejected candidate through the
       stream, and 53–67 through the frame API, whose calls return at each candidate. Plan 5
       targets the stream's cost.
-    - **Known gap (plan 4).** The stream confirms a frame followed by zero bytes by scanning the
-      zero run, and it remembers one scanned run. Crafted layouts can defeat that memo, so the
-      scan repeats per candidate:
-      - look-aheads alternating between a long run and short ones;
-      - look-aheads moving backwards through one run.
-      On such input a call can exceed this bound by a bounded factor. The final review estimates
-      6–11× on ARM. The cost stays linear in the input; nothing panics and the output is
-      unchanged. Plan 4's bounded-work proof replaces the memo with a scan whose worst case is
-      proven.
+    - **Zero-run scan (plan 4).** A frame followed by zero bytes is confirmed by scanning the zero
+      run to its first non-zero byte (Open step 3). Per call, that scan examines each byte at most
+      once, plus fewer than 64 bytes per header candidate:
+      - a run of 64 or more zero bytes, once scanned, is remembered (its start and its end, or the
+        end of what is held) until the search passes it;
+      - a shorter run may be scanned again.
+      This replaces plan 3's single remembered run, which crafted layouts defeated (look-aheads
+      alternating between a long run and short ones, or moving backwards through one run: up to
+      6.1× the bound on ARM). The answers do not change, only their cost.
 ## 7. Damaged input
 - **Any byte sequence:**
   - No panic (proven by the link) and no out-of-bounds access (safe Rust).
@@ -531,7 +534,49 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     pass these checks. The frame API cannot tell it from a real one; plan 3's stream layer checks
     consecutive headers.
 - **Corpus:** every file in MP3Nav's `tests/fixtures/{malformed,fuzz,cve}` decodes to the end
-  under these rules.
+  under these rules. So do the malformed set (below) and, when `MP3NAV_HA` names it, the
+  HydrogenAudio decoder test pack (228 files, never committed).
+- **Bounded work, shown three ways (plan 4):**
+  - **The argument.** `docs/bounded-work.md` lists every loop, in both APIs, whose iteration count
+    depends on the input, with its bound in terms of frames (decoded, dropped or scanned), bytes and
+    rejected header candidates, and why it holds. That includes window fills, the tag and Xing
+    parsers, the bitrate scan and the seek walk.
+  - **The counters.** Host builds with the `work` feature count, per call:
+    - bytes examined by search loops (sync search, non-zero checks, zero-run scan);
+    - bytes moved by window compaction;
+    - rejected header candidates C;
+    - frames decoded, dropped or scanned F;
+    - B, the bytes held at the call's start plus the bytes the call reads.
+    The document states each counter's per-call invariant. Search loops examine at most
+    3 × B + 64 × C bytes. Compaction moves at most a × B + W × (F + 2) bytes (W the window size),
+    with a ≤ 8 derived there. The fuzz targets and `tools/work_checks.py` assert the invariants on
+    every call they make.
+  - **ARM.** Every call on the fuzz corpus, the malformed set and the junk kinds meets the
+    instruction bound (§8, ARM replay).
+- **Malformed set:** `tools/make_malformed.py` generates it deterministically from the valid,
+  container and stream fixtures and the Layer I/II set:
+  - each file cut at 16 evenly spaced points, at every byte of its first frame's first 64 bytes,
+    and at 8 evenly spaced points in the rest of that frame;
+  - ID3v2: size 0, size past the end, a size byte with bit 7 set, the footer flag without a footer,
+    two tags back to back;
+  - APEv2: size under 32, size past the start of the file, item count 2³² − 1, each with and without
+    an ID3v1 tag after it;
+  - Xing/LAME: F = 0, F = 2³² − 1, B = 0, B past the end, a TOC of all 0, of all 255 and decreasing,
+    delay and padding 4,095 each, each flag set with its field cut off;
+  - the first frame's header with each field set to each of its values in turn: version, layer,
+    bitrate index, sample-rate index, mode, emphasis.
+- **Fuzzing (plan 4):** two libFuzzer targets (§8). On any input, neither may:
+  - panic (debug assertions and overflow checks are on);
+  - access out of bounds (ASan);
+  - take over 10 s or 2 GiB;
+  - break a work invariant on any call.
+  The stream target also checks that:
+  - the same bytes give the same output (`open`'s result, PCM, `skipped_frames`, duration and
+    `tell`) through the read pattern and capacity the input selects as through whole reads and a
+    capacity of 2,304. The window size and seekability stay the same;
+  - on a seekable source, the PCM and `tell` after `seek(t)` do not depend on whether the stream
+    read before seeking;
+  - `open` on a stream used for other input gives the same output as `open` on a fresh one.
 - **Stream API (§6.1):**
   - For any bytes, through any window, read pattern, seekability and seek target, `open`, `read` and
     `seek` never panic, never read out of bounds and always return.
@@ -547,6 +592,8 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
     `valid/` (except `ff_*`, which are free format), `container/`, `malformed/`, `fuzz/`, `cve/`.
   - Music excerpts in `MP3NAV_MUSIC`, optional, never committed: `music_128k_stereo.mp3` and
     `music_320k_stereo.mp3`.
+  - The HydrogenAudio pack in `MP3NAV_HA`, optional, never committed
+    (`C:\.Claude_MP3_Rockbox\mp3_test_files`).
 - **Reference decoder:** FFmpeg's float decoders (`-c:a mp3float`, `mp2float`, `mp1float`, output
   `f32le`), as a black box.
   - The decoder's output and FFmpeg's are aligned by cross-correlation (lag within ±4,608).
@@ -562,6 +609,26 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
       (44,100), exact;
     - `container/lame_vbr2_joint.mp3` joined to itself gives (2F + 1) × 1152 − (D + 529) samples,
       `duration_exact` 0, and each copy bit-identical to the single file.
+- **Fuzzing (§7):** cargo-fuzz (libFuzzer) on Linux (WSL2 here), nightly, ASan,
+  `--debug-assertions`.
+  - **Targets.** `frame` runs the frame API over the whole input, advancing by `used`. `stream`
+    takes its first 8 bytes as settings (window size, read pattern, seekability, capacity and up to
+    3 seek targets; the plan gives the layout) and the rest as the input.
+  - **Seeds.** Every fixture (`valid/`, `container/`, `stream/`, `malformed/`, `fuzz/`, `cve/`,
+    `is_topband/`), the Layer I/II set and the junk kinds, each cut to its first 32,768 bytes, with
+    `-max_len=32768` and a dictionary of sync words and tag ids. Music excerpts and the
+    HydrogenAudio pack are never seeds: they are not ours to share.
+  - **The campaign.** 24 h of wall-clock time, 4 workers per target (8 of this machine's 16 cores).
+    A fix made during the campaign restarts the 24 h.
+  - **Findings.** Each gets a reproducer in `fuzz/regress/<target>/` and a fix. `cargo test` replays
+    every reproducer through the same checks on any host, without libFuzzer.
+- **ARM replay (§7):** run through both APIs in both profiles:
+  - the minimized corpus of each target;
+  - the malformed set;
+  - all 8 junk kinds, all now gated;
+  - the HydrogenAudio pack, when present.
+  Each must show no fault and no unaligned access, T7, every call within §7's instruction bound, and
+  PCM equal to the host's.
 - **ARM checks:** the Unicorn harness copied from `C:\.Claude_Garmin\scripts\mp3_bench` (our own code,
   relicensed here). It measures instructions per frame, stack (painted), state size and unaligned
   accesses, and tests a Thumb caller.
@@ -572,6 +639,6 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
 | 1 | Workspace, Layer III frame decoder (MPEG-1/2/2.5), frame C API, host and ARM test tooling | T1, T2, T6 and §7 pass for Layer III; T3–T5 and T7 meet their interim gates |
 | 2 | Layers I and II | T1, T2 and §7 pass on the Layer I/II fixtures |
 | 3 | Stream API (MP3Nav-compatible, §6.1) | §8's stream checks pass (FFmpeg's sample counts on every valid, container, stream and Layer I/II file; the three stream cases); CBR seeks are sample-exact; all input paths give identical output; on ARM the stream's PCM equals the host's, and T7 and §7 hold for every stream call on the corpus and the gated junk kinds (crafted zero-run layouts that defeat the confirmation memo are plan 4's, §6.1 Limits) |
-| 4 | Hardening: fuzz campaign, bounded-work proof, malformed corpus | §7 on 24 h of fuzzing |
+| 4 | Hardening: the bounded zero-run scan, the work counters and their argument, the fuzz campaign, the malformed set, the ARM replay | the work invariants hold on every input the tools see; 24 h of fuzzing (4 workers per target) finds nothing; the ARM replay passes on the final corpus |
 | 5 | Speed and size | T3–T5, T7 and T8 final gates |
 | 6 | Firmware: a v46 build with MP3Nav-RS in place of MP3Nav; tested on the unit | hardware listening test |
