@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # Per-call work counters (SPEC 7, docs/bounded-work.md); host and fuzz builds only, never ARM.
 work = []

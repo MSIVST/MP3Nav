@@ -200,6 +200,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 #[cfg(test)]
+#[allow(clippy::undocumented_unsafe_blocks)] // test calls under the functions' # Safety contracts
 mod tests {
     use super::*;
 

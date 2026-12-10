@@ -540,6 +540,7 @@ pub unsafe extern "C" fn mp3nav_seek_onstack(
 }
 
 #[cfg(test)]
+#[allow(clippy::undocumented_unsafe_blocks)] // test calls under the functions' # Safety contracts
 mod tests {
     use super::*;
     use core::cell::{Cell, RefCell};
@@ -752,7 +753,7 @@ mod tests {
 
     #[test]
     fn memsize_values() {
-        assert!(FIXED <= 30_112, "FIXED = {FIXED}");
+        // FIXED <= 30_112 is the const assertion at its definition.
         assert!(FIXED.is_multiple_of(8));
         assert_eq!(mp3nav_memsize(0), FIXED + 4096);
         assert_eq!(mp3nav_memsize(4096), FIXED + 4096);

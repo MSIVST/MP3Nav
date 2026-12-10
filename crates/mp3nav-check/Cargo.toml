@@ -6,5 +6,8 @@ license.workspace = true
 publish = false
 version.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 mp3nav-core = { path = "../mp3nav-core", features = ["work"] }
