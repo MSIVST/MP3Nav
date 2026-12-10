@@ -1,0 +1,7 @@
+# Host toolchain (checklist section 0: 1.100.1, not 1.100.0). The ARM build pins its own
+# nightly in tools/arm/build_arm.py and invokes cargo +nightly explicitly, so it is unaffected;
+# no rust-version is declared because that nightly (1.98) predates the host stable.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
