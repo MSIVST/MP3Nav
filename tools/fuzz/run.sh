@@ -22,7 +22,11 @@ cd "$DST"
 git remote remove windows-src 2>/dev/null || true
 git remote add windows-src "$SRC"
 git fetch -q windows-src
-git checkout -q "$COMMIT"
+RESOLVED=$COMMIT
+if [ "$COMMIT" = HEAD ]; then
+  RESOLVED=$(git -C "$SRC" rev-parse HEAD)
+fi
+git checkout -q "$RESOLVED"
 echo "run.sh: $TARGET at $(git rev-parse --short HEAD) for ${SECONDS}s x ${WORKERS} workers"
 
 if [ -d "$SRC/target/l12" ]; then
