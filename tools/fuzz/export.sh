@@ -18,10 +18,13 @@ case "$CORPUS" in
   [A-Za-z]:\\*) CORPUS=$(wslpath -u "$CORPUS") ;;
 esac
 mkdir -p "$CORPUS/$TARGET"
-# cargo fuzz cmin reads its input corpus from fuzz/corpus/<target>; run.sh keeps it at
-# corpus/<target> in the clone root, so link it in.
-mkdir -p fuzz/corpus
-ln -sfn "../../corpus/$TARGET" "fuzz/corpus/$TARGET"
+# cargo fuzz cmin reads its input corpus from fuzz/corpus/<target> (and does not follow
+# symlinks); run.sh keeps it at corpus/<target> in the clone root, so copy it in.
+mkdir -p "fuzz/corpus/$TARGET"
+rm -f "fuzz/corpus/$TARGET" 2>/dev/null || true
+mkdir -p "fuzz/corpus/$TARGET"
+cp -rL "corpus/$TARGET/." "fuzz/corpus/$TARGET/"
+echo "export.sh: fuzz/corpus/$TARGET files: $(find "fuzz/corpus/$TARGET" -type f | wc -l)"
 echo "export.sh: minimizing corpus/$TARGET into $CORPUS/$TARGET"
 cargo +nightly fuzz cmin "$TARGET" "$CORPUS/$TARGET" -- \
   -dict=fuzz/mp3.dict -max_len=32768 -rss_limit_mb=2048
