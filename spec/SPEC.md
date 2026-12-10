@@ -1,7 +1,8 @@
 # MP3Nav-RS specification
 
 Version 0.5, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
-plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 next.
+plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 complete (branch
+`plan3-stream-api`, stacked on plan 2); plan 4 next.
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
@@ -412,9 +413,9 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
   - **Not counted:**
     - the tag frame;
     - the frames dropped during a seek's pre-roll;
-    - after a seek's decoder reset, any frames dropped before the first frame decodes. They are
-      starved by the reset, not damaged. This covers a landing at or after t, which leaves no
-      pre-roll.
+    - after a seek's decoder reset, frames the frame decoder returns `BAD` before the first frame
+      decodes. They are starved by the reset, not damaged. This covers a landing at or after t,
+      which leaves no pre-roll. Incompatible and cut-off frames still count.
   - **After junk:** when a non-zero byte has been skipped, the next frame must be confirmed as at
     open. Otherwise its first byte is junk and the search goes on.
   - **Gapless trim:** with the LAME extension, the output starts at decoded sample D + 529.
