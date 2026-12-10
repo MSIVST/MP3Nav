@@ -1,0 +1,10 @@
+[package]
+name = "mp3nav-check"
+description = "SPEC 7 fuzz oracles for mp3nav-core (host and fuzz builds only, never ARM)"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+
+[dependencies]
+mp3nav-core = { path = "../mp3nav-core", features = ["work"] }

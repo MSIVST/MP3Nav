@@ -8,7 +8,9 @@ Rockbox libMAD, GPL). It keeps MP3Nav's C interface. Licence: MIT OR Apache-2.0.
 (`mp3nav_rs.h`, `mp3nav_rs_onstack.h`: open, read, gapless trim, seek), and host and ARM1176 test
 tooling. Every gate passes on ARM1176 (see below). Plan 4 (hardening), task 1: the stream's zero-run
 scan is bounded (a table of remembered runs), and the `work` feature counts each call's work against
-the invariants of `docs/bounded-work.md` (host gate `tools/work_checks.py`).
+the invariants of `docs/bounded-work.md` (host gate `tools/work_checks.py`). Task 2: the fuzz
+harness (`crates/mp3nav-check` oracles, `fuzz/` targets, `tools/fuzz/` seeds and WSL runner; see
+Fuzzing below).
 
 | Document | Content |
 |---|---|
@@ -194,3 +196,26 @@ python -P tools/arm/gates.py target/arm --require-music   # ARM gates, after the
 
 Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib for ARM; host tests only).
 Provenance of every table and algorithm: `PROVENANCE.md`.
+
+## Fuzzing (plan 4)
+
+`crates/mp3nav-check` holds SPEC §7's oracles for both APIs (`check_frame`, `check_stream`,
+`Settings`): per-call rules and work invariants on every call, stream identity across read
+patterns and capacities, seek independence, and re-open. `fuzz/` is its own workspace (excluded
+from the root one; built and run in WSL with nightly, cargo-fuzz, libFuzzer and ASan, with
+debug assertions and overflow checks on) with `frame` and `stream` targets and `mp3.dict`.
+Findings become minimized reproducers in `fuzz/regress/{frame,stream}/`, replayed on any host by
+`cargo test -p mp3nav-check`. Seeds come from `tools/fuzz/seeds.py` (SPEC §8's sets, cut to
+32,768 bytes; never the music excerpts or the HydrogenAudio pack).
+
+```
+cargo test -p mp3nav-check                  # oracles over fixtures (MP3NAV_FIXTURES) + reproducers
+cargo run -p mp3nav-check --example check_files -- --both FILE...   # --settings HEX, --print-settings HEX too
+MSYS_NO_PATHCONV=1 wsl.exe bash -c 'tools/fuzz/run.sh HEAD frame 600 4'   # from Git Bash; ignore the nested-virtualization warning
+tools/fuzz/run.sh <commit> <frame|stream> <seconds> <workers>            # WSL-side clone ~/mp3nav-rs-fuzz
+tools/fuzz/export.sh <frame|stream>                                      # minimized corpus to $MP3NAV_CORPUS
+```
+
+With `mp3nav-check` in the workspace, `cargo test --workspace` builds `mp3nav-core` with the
+`work` feature (feature unification); the ARM build selects `mp3nav-ffi` alone and never does
+(`cargo tree -p mp3nav-ffi -e features` has no `work`).

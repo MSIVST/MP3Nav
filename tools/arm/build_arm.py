@@ -81,7 +81,7 @@ def toolchain(any_nightly):
 
 def cargo(profile):
     env = dict(os.environ, RUSTFLAGS='-C target-cpu=arm1176jzf-s')
-    run(['cargo', '+nightly', 'build', '-p', 'mp3nav-ffi', '--profile', profile, '--target', TARGET,
+    run(['cargo', '+nightly', 'build', '--locked', '-p', 'mp3nav-ffi', '--profile', profile, '--target', TARGET,
          '-Z', 'build-std=core'], env=env)
     return ROOT / 'target' / TARGET / profile / LIB
 

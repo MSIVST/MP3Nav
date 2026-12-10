@@ -1,0 +1,21 @@
+[package]
+name = "mp3nav-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mp3nav-check = { path = "../crates/mp3nav-check" }
+
+# Its own workspace: built and run in WSL with nightly + ASan by tools/fuzz/run.sh, never by the
+# root workspace (which excludes it).
+[workspace]
+
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
