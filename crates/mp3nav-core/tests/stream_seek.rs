@@ -463,3 +463,17 @@ fn seek_into_long_zero_gap_continues() {
     let settled = 2 * 1152 * ch;
     assert!(got[settled..] == tail[settled..], "output after the seek is not the full output's tail");
 }
+
+/// R25: frames starved by a seek's decoder reset are not damaged, so they are not counted: the seek
+/// into a VBR file that lands past the reservoir gives `skipped_frames` 0, as the full decode does.
+#[test]
+fn seek_does_not_count_frames_starved_by_the_reset() {
+    let data = by_name("m1_vbr5_mono_clicks");
+    let whole = full(&data);
+    assert_eq!(whole.skipped, 0);
+    let mut o = Open::new(&data, 8192, false);
+    assert_eq!(o.seek(12000), Ok(()));
+    let tail = o.read_to_end(None);
+    assert!(!tail.is_empty());
+    assert_eq!(o.s.skipped_frames(), 0);
+}

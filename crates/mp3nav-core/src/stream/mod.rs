@@ -23,8 +23,10 @@ pub enum StreamError {
 
 /// Samples per channel of one frame, at most (Layer II and MPEG-1 Layer III).
 const PCM_SAMPLES: usize = 1152;
-/// Bytes the window should hold when a frame is searched for: the longest frame (1,728) plus
-/// the header after it.
+/// Bytes the window should hold when a frame is searched for. The longest frame `parse_header`
+/// accepts is 2,881 bytes (MPEG-2.5 Layer II, 160 kbit/s, 8 kHz), so a long frame and the header
+/// after it can exceed this; the window then fills again (`locate`, `confirm`) and nothing sizes
+/// a buffer by it.
 const LOOKAHEAD: usize = 2048;
 /// How far into the input the first frame may start, counted from the end of the ID3v2 tags.
 const FIRST_FRAME_SCAN: u64 = 65_536;
@@ -83,6 +85,9 @@ pub struct Stream {
     joined: u8,
     duration_kind: u8,
     done: u8,
+    /// 1 from a seek's decoder reset until the first frame decodes: frames dropped meanwhile are
+    /// starved by the reset, not damaged, and are not counted (SPEC 6.1, R25).
+    reset: u8,
 }
 
 impl Default for Stream {
@@ -116,6 +121,7 @@ impl Default for Stream {
             joined: 0,
             duration_kind: DURATION_NONE,
             done: 0,
+            reset: 0,
         }
     }
 }
@@ -216,7 +222,8 @@ impl Stream {
         (self.rate, self.spf, self.mean_bitrate, self.skipped) = (0, 0, 0, 0);
         (self.pcm_at, self.pcm_n, self.first) = (0, 0, [0; 4]);
         (self.state, self.channels, self.has_tag, self.cbr) = (CLOSED, 0, 0, 0);
-        (self.joined, self.duration_kind, self.done) = (0, DURATION_NONE, 0);
+        (self.joined, self.duration_kind, self.done, self.reset) = (0, DURATION_NONE, 0, 0);
+        self.zeros = [0; 2];
     }
 
     /// Moves the source and the window to `pos`.
@@ -549,7 +556,9 @@ impl Stream {
                 match d.result {
                     Ok((n, _)) => self.frame_decoded(n as u64),
                     Err(_) => {
-                        self.skipped = self.skipped.saturating_add(1);
+                        if self.reset == 0 {
+                            self.skipped = self.skipped.saturating_add(1);
+                        }
                         self.drop_slot();
                     }
                 }
@@ -569,6 +578,7 @@ impl Stream {
 
     /// Applies the gapless trim to the frame of `n` samples per channel just decoded into `pcm`.
     fn frame_decoded(&mut self, n: u64) {
+        self.reset = 0;
         let base = self.decoded;
         self.decoded = base.saturating_add(n);
         let from = self.start.saturating_sub(base).min(n);
@@ -613,8 +623,9 @@ impl Stream {
     fn seek_to(&mut self, win: &mut [u8], src: &mut dyn Source, sample: u64) -> Result<(), StreamError> {
         let sample = self.duration().map_or(sample, |d| sample.min(d));
         self.dec.reset();
-        (self.pcm_at, self.pcm_n, self.done) = (0, 0, 0);
+        (self.pcm_at, self.pcm_n, self.done, self.reset) = (0, 0, 0, 1);
         if sample == 0 {
+            self.reset = 0;
             // Back to the state just after open.
             if !self.goto(self.audio_start, src) {
                 return Err(StreamError::Decode);

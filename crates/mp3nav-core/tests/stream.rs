@@ -434,3 +434,38 @@ fn stream_size() {
     println!("size_of::<Stream>() = {n}");
     assert!(n <= 30_000, "{n}");
 }
+
+/// A `Stream` that has been used must open the next file as a fresh one does: nothing of the first
+/// file (here the zero-run memo, from 3,000 zeros after the tag frame) may reach the second.
+#[test]
+fn reused_stream_opens_like_a_fresh_one() {
+    let b = fixture("container/lame_cbr128_stereo.mp3");
+    let start = id3v2_len(&b).map_or(0, |n| n as usize);
+    let (at, h) = find_frame(&b[start..]).expect("a frame");
+    let cut = start + at + h.frame_len;
+    let mut a = b[..cut].to_vec();
+    a.extend(std::iter::repeat(0u8).take(3000));
+    a.extend_from_slice(&b[cut..]);
+    let fresh = clean(&b);
+    assert_eq!(fresh.open, Ok(()));
+
+    let mut win = vec![0u8; 8192];
+    let mut s = Box::new(Stream::default());
+    let mut src = source(&a, Reads::Whole, false);
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    let mut buf = vec![0i16; 1152 * 2];
+    while s.read(&mut win, &mut src, &mut buf).expect("read") > 0 {}
+
+    let mut src = source(&b, Reads::Whole, false);
+    assert_eq!(s.open(&mut win, &mut src), Ok(()));
+    assert_eq!((s.duration(), s.duration_exact(), s.skipped_frames()), (fresh.duration, fresh.exact, fresh.skipped));
+    let mut pcm = Vec::new();
+    loop {
+        let n = s.read(&mut win, &mut src, &mut buf).expect("read");
+        if n == 0 {
+            break;
+        }
+        pcm.extend_from_slice(&buf[..n * 2]);
+    }
+    assert_eq!(pcm, fresh.pcm);
+}

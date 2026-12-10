@@ -9,6 +9,8 @@ valid/m1_cbr128_stereo_tone.mp3 around a run of one kind of junk, at two lengths
   d1     FF E3 10 repeated: a valid header (MPEG 2.5 Layer III, 52 B) at every third byte, never
          followed by another
   d2     FF FF E0 repeated: a valid header (MPEG 1 Layer I, 448 kbit/s) at every third byte
+  alt    ALT below, repeated: look-aheads alternate between a long zero run and short ones (R24)
+  desc   DESC below, repeated: look-aheads move backwards through one zero run (R24)
   rescan 313 headers (FF FD E0 00, MPEG 1 Layer II, 1,253 B) four bytes apart, so that the end of every
          one lands in a run of 5,800 zero bytes that ends in 0x01 (not a header); repeated. The
          stream layer's `confirmed()` scanned that zero run once per header (O(candidates x window))
@@ -21,8 +23,16 @@ import os, pathlib, re, sys
 FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES', r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures'))
 SHORT = 512 * 1024
 LENGTHS = {'512k': SHORT, '2m': 4 * SHORT}
-KINDS = ('ffmdb', 'ff', 'zero', 'd1', 'd2', 'rescan')
+KINDS = ('ffmdb', 'ff', 'zero', 'd1', 'd2', 'rescan', 'alt', 'desc')
 RESCAN = b'\xff\xfd\xe0\x00' * 313 + b'\x00' * 5800 + b'\x01'
+# alt (R24): 0x01, 32 x (FF FB E8 00: 1,440 B; FF FB 7A 00: 433 B), 182 x 0x01, 1,000 B of 01 00, 5,700
+# zeros, 0x01. The look-aheads of the long headers fall in the zero run, those of the short ones in the
+# 01 00 zone, so the single zero-run memo of `confirmed()` is overwritten between two long scans.
+ALT = (b'\x01' + b'\xff\xfb\xe8\x00\xff\xfb\x7a\x00' * 32 + b'\x01' * 182 + b'\x01\x00' * 500
+       + b'\x00' * 5700 + b'\x01')
+# desc (R24): 0x01, MPEG-1 Layer III 44.1 kHz headers of bitrate 320 down to 32 kbit/s (1,044 to 104 B),
+# 4 B apart, then 1,100 zeros and 0x01: the look-aheads move backwards through the one zero run.
+DESC = b'\x01' + b''.join(bytes([0xff, 0xfb, i << 4, 0]) for i in range(14, 0, -1)) + b'\x00' * 1100 + b'\x01'
 
 
 def _cls(ok):
@@ -49,7 +59,7 @@ NAMES = tuple(name(k, n) for k in KINDS for n in LENGTHS)
 
 def unit(kind, ff):
     return {'ffmdb': ff[:121000], 'ff': b'\xff', 'zero': b'\x00', 'd1': b'\xff\xe3\x10', 'd2': b'\xff\xff\xe0',
-            'rescan': RESCAN}[kind]
+            'rescan': RESCAN, 'alt': ALT, 'desc': DESC}[kind]
 
 
 def build():

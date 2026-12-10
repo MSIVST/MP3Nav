@@ -63,14 +63,14 @@ skipped count equal the host `stream_dump`'s in both builds.
 | Stream PCM | ARM = host (`stream_dump`), and the host's sample counts equal FFmpeg's (`tools/stream_checks.py`) | 98 / 98 files, both builds | 16 `valid/` (without `ff_*`), 8 `container/`, 1 `stream/`, 2 music excerpts, 42 Layer I/II, 29 damaged (`malformed/`, `fuzz/`, `cve/`) | pass |
 | Seeks | The PCM of 4 reads after each seek equals the prefix of `stream_dump --seek T` | 11 / 11 files, both builds | `lame_cbr128_stereo`, `lame_t_cbr160` and `l2_m1_192_stereo_sweep` (CBR, seeks to 30,000, 12,000 and 66,000), and the 4 on-stack and 2 + 2 Thumb runs below | pass |
 | Run on stack | The `_onstack` variants (private 4,096-word stack, memory callbacks) equal the plain runs | 4 / 4 files, both builds | `lame_cbr128_stereo`, `lame_vbr2_joint`, `m2_cbr64_22k_mono_sweep`, `l2_m1_192_stereo_sweep` (open, read to the end, seeks to 30,000 and 12,000) | pass |
-| T7, stream | ≤ 2,048 B per call | plain, open / read / seek: 656 / 1,872 / 1,676 (`-s`: 616 / 1,924 / 1,988) over 107 runs (27 + 42 + 3 + 4 + 29 + 2); `--onstack` private stack: 688 / 1,620 / 1,684 (`-s`: 648 / 1,940 / 2,004) | every run | pass |
+| T7, stream | ≤ 2,048 B per call | plain, open / read / seek: 688 / 1,872 / 1,676 (`-s`: 648 / 1,924 / 1,996) over 107 runs (27 + 42 + 3 + 4 + 29 + 2; the damaged and junk runs also seek to 1,000, 30,000 and 4,000,000,000); `--onstack` private stack: 720 / 1,620 / 1,684 (`-s`: 680 / 1,940 / 2,012) | every run | pass |
 | T7, main stack | ≤ 256 B under `--onstack` (measured below `stream_main`'s sp, so the library's frames only) | open / read / seek 56 / 40 / 40, both builds | the 6 `--onstack` runs | pass |
 | §3 | 0 unaligned accesses in the stream calls; Thumb harness | 0 on `--check` runs with open, read to the end and seeks (first 4,096 B); Thumb-harness PCM (plain and `--onstack`) = ARM-harness PCM | 4 files; 2 files | pass |
 | §6.1 Limits | Valid files: read ≤ 2,000,000; open ≤ 2,000,000 + 16 per byte; seek ≤ 2,000,000 x 22 + 16 per byte (SPEC allows a seek to decode or drop 21 frames) | worst read 1,151,805 (`tl_44100_2ch_384k_dual`; `-s` 1,405,381); worst open 191,369 (`l2_m1_384_stereo_clicks`; `-s` 193,978); worst seek 7,079,231 (`l2_m1_192_stereo_sweep`; `-s` 9,113,215; limit 44,581,792) | 76 runs | pass |
 | §7 | Damaged files: each call ends; read ≤ 2,000,000 x (1 + frames skipped) + 16 per byte | worst read 724,182 (`l2_alloc_max_last_lsf`, limit 2,193,920; `-s` 854,457, `pristine_II_samples_layer12_303`); worst open 801,306 (`ff_mdb_max_mid_m1`, limit 3,981,440; `-s` 728,538) | `malformed/`, `fuzz/`, `cve/` (29 files) | pass |
-| Junk slope | Per API and kind of junk, (instr at 2 MiB - instr at 512 KiB - 1,024 per added header candidate, stream only) / bytes ≤ 16, and every call ≤ 2,000,000 + 16 per byte (+ 1,024 per header candidate in the file, stream API): 6 kinds at 512 KiB and 2 MiB between 20,000 B of music at each end (`tools/arm/make_junk.py`: `ff_mdb_max_last_m1` repeated, 0xFF, zeros, `FF E3 10` and `FF FF E0` repeated, a zero-run rescan pattern) | slope in instr per byte, O3 (`-s`): frame 7.0 to 13.0 (7.0 to 13.0), `FF E3 10` 17.7 (22.3), reported only; stream 10.4 to 16.0 (9.4 to 15.0) on ffmdb, 0xFF and zeros; dense kinds cost 433 to 488 (458 to 494) instr per rejected candidate, so their slope after the candidate term is negative | 12 inputs, both APIs, both builds | pass |
+| Junk slope | Per API and kind of junk, (instr at 2 MiB - instr at 512 KiB - 1,024 per added header candidate, stream only) / bytes ≤ 16, and every call ≤ 2,000,000 + 16 per byte (+ 1,024 per header candidate in the file, stream API; a seek 22 frames), plus the stream's seeks (1,000, 30,000, 4,000,000,000) against the host: 8 kinds at 512 KiB and 2 MiB between 20,000 B of music at each end (`tools/arm/make_junk.py`: `ff_mdb_max_last_m1` repeated, 0xFF, zeros, `FF E3 10` and `FF FF E0` repeated, a zero-run rescan layout, and `alt` and `desc`, the two layouts of ruling R24) | slope in instr per byte, O3 (`-s`): frame 1.7 to 13.0 (1.9 to 13.2) on the five gated kinds; stream 10.7 to 16.0 (9.8 to 15.0) on ffmdb, 0xFF and zeros; the dense kinds cost 433 to 488 (458 to 494) instr per rejected candidate, so their slope after the candidate term is negative. Reported, not gated: frame `FF E3 10` 17.7 (22.3), frame `alt` 11.0 and `desc` 4.1 (4.6), and the stream's `alt` 151.4 (150.5) and `desc` 54.8 (54.0): the worst call is 6.1 (6.1) and 2.3 (2.3) times its limit, SPEC §6.1's Known gap (plan 4) | 16 inputs, both APIs, both builds | pass, with `alt` and `desc` reported |
 | Memory | `mp3nav_memsize(8192)` ≤ 38,312 | 35,472 | measured on the target | pass |
-| Stream speed | Reported | 23.26 and 28.15 M instr per audio second on the 128 and 320 kbit/s music (`-s`: 32.83 and 39.44), against 22.97 and 27.77 for the frame API alone: open, reads and the trim add 0.3 to 0.4 M/s | the 2 music excerpts | reported |
+| Stream speed | Reported | 23.26 and 28.15 M instr per audio second on the 128 and 320 kbit/s music (`-s`: 32.84 and 39.44), against 22.97 and 27.77 for the frame API alone: open, reads and the trim add 0.3 to 0.4 M/s | the 2 music excerpts | reported |
 
 The ARM PCM equals the host `decode_raw` PCM on all 22 Layer III files and all 42 Layer I/II files, in both builds. Layer I/II stack is below Layer III's (static frame sizes from disassembly, not measured: `mp3nav_frame_decode` 128 B and `frame_l12` 144 B at O3, 112 B and 152 B at `-s`). The Layer III gate files' stack rose from 1,428 to 1,572 B (O3; `-s` 1,804 to 1,884) when `frame_l3` became its own frame in plan 2, and is 1,612 B (`-s` 1,932) in plan 3; the `id3v24_art_footer_vbr2_v1` rise to 1,768 B in the first plan 2 build was the Layer I/II path: four false syncs inside the tag (1 Layer I, 3 Layer II) reached `frame_l12` and its 752 B frame, and it is 1,612 B now. Where the instructions
 go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes added 0.04 M/s):
@@ -115,10 +115,12 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   of the target on the fixtures; with the mean-bitrate map it follows how far the local bitrate strays
   from the mean (3 frames on `valid/m1_vbr5_mono_clicks.mp3`); neither is guaranteed. The TOC is read
   as fractions of the audio bytes (B counts the tag frame) from the first audio frame (ledger R12). A
-  seek decodes or drops at most 21 frames.
+  seek's pre-roll walk decodes or drops at most 21 frames; the search before it can also drop
+  incompatible frames, each consumed whole, so the per-byte bound covers it (SPEC §6.1). Frames
+  starved by the seek's decoder reset are not counted in `mp3nav_skipped_frames`.
 - **Damaged input:** a frame the decoder drops is skipped and counted (`mp3nav_skipped_frames`); zero
   bytes between frames are skipped silently; any other junk drops the bit reservoir; a read
-  decodes at most one frame. After `MP3NAV_ERR_DECODE`, `read` and `seek` keep returning it.
+  returns the samples of at most one frame (it may drop several first). After `MP3NAV_ERR_DECODE`, `read` and `seek` keep returning it.
 - **Run on stack:** `mp3nav_open_onstack`, `mp3nav_read_onstack` and `mp3nav_seek_onstack` run the call
   with sp at the top of a stack that the caller gives (`MP3NAV_ONSTACK_WORDS` = 1,024 words) through a
   `run_on_stack(fn, arg, base, words)` function of the caller's. `tools/arm/start.S` has one in ARM
@@ -129,7 +131,13 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   the stream does not accept the frame there. Measured on 2 MiB of junk with a valid header every third
   byte, the stream spends about 500 instructions per rejected candidate (the frame API 53 to 67, since its
   calls return at each candidate). Only crafted input is that dense: random bytes hold about one valid
-  header per 2,900 bytes. Plan 5 targets the stream's cost.
+  header per 2,900 bytes. Plan 5 targets the stream's cost. **Known gap (plan 4, SPEC §6.1 "Known gap
+  (plan 4)"):** the stream confirms a frame followed by zeros by scanning the zero run and remembers one
+  scanned run; crafted layouts defeat that memo. On the two layouts in `make_junk.py` (`alt`, look-aheads
+  alternating between a long run and short ones; `desc`, look-aheads moving backwards through one run) a
+  call exceeds the bound by 6.1 times (`alt`) and 2.3 times (`desc`) on the ARM1176 emulator. The cost
+  stays linear in the input, nothing panics and the output is correct; the gates report these two kinds
+  and still check their stack and that they end.
 
 ## Known limitations of the frame API (plans 1 and 2)
 

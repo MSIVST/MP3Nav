@@ -261,7 +261,8 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
         if kind == MARK_BEGIN:
             continue                                           # a baseline, not a call
         calls.append([kind, n_instr - marks[i - 1][4], depth, pdepth, res, sk])
-        skipped = sk
+        if cur is None and kind != MARK_SEEK:
+            skipped = sk                                       # after open and the reads to the end, before any seek
         if kind == MARK_SEEK:
             cur = {'target': seeks[len(seeks_out)], 'rc': res, 'tell': tells[len(seeks_out)], 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
             seeks_out.append(cur)

@@ -58,20 +58,21 @@ and TB the same with mp3nav_rs_${V}_stream_thumb:
   C="$F/container/lame_cbr128_stereo.mp3 $F/container/lame_vbr2_joint.mp3      $F/valid/m2_cbr64_22k_mono_sweep.mp3 $F/valid/l2_m1_192_stereo_sweep.mp3"
   $SB target/arm/r_${V}_stream_check.json --stream --seek 1000,3000 --check $C
   $SB target/arm/r_${V}_stream_onstack.json --stream --seek 30000,12000 --onstack $C
-  $SB target/arm/r_${V}_stream_damaged.json --stream $F/malformed/*.mp3 $F/fuzz/*.mp3 $F/cve/*.mp3
+  $SB target/arm/r_${V}_stream_damaged.json --stream --seek 1000,30000,4000000000 $F/malformed/*.mp3 $F/fuzz/*.mp3 $F/cve/*.mp3
   Q="$F/valid/m1_cbr128_stereo_tone.mp3 $F/valid/m2_cbr64_22k_mono_sweep.mp3"
   $TB target/arm/r_${V}_stream_thumb.json --stream --seek 5000,20000 $Q
   $TB target/arm/r_${V}_stream_thumb_onstack.json --stream --seek 5000,20000 --onstack $Q
 Slope gate (SPEC 7: 2,000,000 + 16 instr per byte of junk, however long the run; rulings R20, R21): the
-long-junk inputs of tools/arm/make_junk.py, 6 kinds (ffmdb, ff, zero, d1, d2, rescan; see its docstring) at
+long-junk inputs of tools/arm/make_junk.py, 8 kinds (ffmdb, ff, zero, d1, d2, rescan, alt, desc; see its docstring) at
 512 KiB and 2 MiB of junk between 20,000 B of music at each end, J = target/arm/junk:
   python -P tools/arm/make_junk.py target/arm/junk
   python -P tools/arm/run_bench.py target/arm/manifest.json mp3nav_rs_$V target/arm/r_${V}_junk.json J/*.mp3
-  $SB target/arm/r_${V}_stream_junk.json --stream J/*.mp3
+  $SB target/arm/r_${V}_stream_junk.json --stream --seek 1000,30000,4000000000 J/*.mp3
   junk     per API (frame, stream) and kind: (instr(2 MiB) - instr(512 KiB) - 1,024 * candidate difference) /
            (bytes difference) <= 16, and every call <= 2,000,000 + 16 * file bytes + 1,024 * candidates
            (stream only, R22; candidates = positions where a header passes parse_header's field tests), both
-           lengths; T7 over all of these runs. Frame d1 is reported only (its slope is not a SPEC 7 term)
+           lengths; T7 over all of these runs; the stream's seeks (R19 bound, R22 term, not in the slope) and
+           their PCM against the host. Reported only: frame d1, and alt and desc (R24, SPEC 6.1 Known gap, plan 4)
 Every results file must come from the build the gate expects (`variant`, `thumb_code`).
 Stream gates, per variant:
   PCM      the ARM stream's PCM, open and end results, format, duration and skipped count equal those
@@ -114,6 +115,7 @@ STREAM_CHECK = ('lame_cbr128_stereo.mp3', 'lame_vbr2_joint.mp3', 'm2_cbr64_22k_m
                 'l2_m1_192_stereo_sweep.mp3')
 STREAM_SEEK = ('lame_cbr128_stereo.mp3', 'lame_t_cbr160.mp3', 'l2_m1_192_stereo_sweep.mp3')
 SEEKS, CHECK_SEEKS, ONSTACK_SEEKS, THUMB_SEEKS = (30000, 12000, 66000), (1000, 3000), (30000, 12000), (5000, 20000)
+DAMAGED_SEEKS = (1000, 30000, 4_000_000_000)   # the damaged and junk stream runs (T7 and SPEC 7 for the seek)
 OPEN, READ, SEEK = 1, 2, 3       # kinds of run_bench.py's calls: [kind, instr, stack, private stack, result, skipped]
 KIND = {OPEN: 'open', READ: 'read', SEEK: 'seek'}
 
@@ -299,6 +301,9 @@ def full_match(r, path, host):
 
 def seek_match(r, path, host, targets):
     """Every seek of a run: its result and the PCM of its 4 reads equal stream_dump --seek T's prefix."""
+    if run_ok(r) and r['open_rc'] != 0:          # no stream, no seeks: the host's open fails the same way
+        h, _ = host.run(path)
+        return h is not None and h['open'] == r['open_rc'] and not r['seeks']
     if not run_ok(r) or [q['target'] for q in r['seeks']] != list(targets):
         return False
     for q in r['seeks']:
@@ -345,10 +350,12 @@ def worst(pairs, kind, damaged):
     return best, over
 
 
-# Frame d1 (a valid header every third byte: the frame API decodes or drops a frame per header) stays
-# reported: its calls return at each candidate, so the per-call bound holds, and the slope is not a SPEC 7
-# term (R21, R22).
-JUNK_PENDING = {('frame', 'd1')}
+# Reported, not gated: frame d1 (a valid header every third byte: the frame API decodes or drops a frame
+# per header; its calls return at each candidate, so the per-call bound holds, and the slope is not a
+# SPEC 7 term, R21, R22) and `alt` and `desc` (R24), crafted zero-run layouts that defeat the stream's
+# one-run memo: SPEC 6.1's Known gap (plan 4). Their runs must still end (rc 0) within T7, and the
+# stream's seek output must equal the host's.
+JUNK_PENDING = {('frame', 'd1'), ('frame', 'alt'), ('frame', 'desc'), ('stream', 'alt'), ('stream', 'desc')}
 _mj = None
 
 
@@ -359,10 +366,10 @@ def cands(path_or_bytes):
     return _mj.candidates(path_or_bytes if isinstance(path_or_bytes, bytes) else pathlib.Path(path_or_bytes).read_bytes())
 
 
-def junk_gates(g, out, v, mj):
-    """The slope gate (module docstring) of variant `v`; `mj` is the make_junk module."""
+def junk_gates(g, out, v, mj, host=None, paths=None):
+    """The slope gate (module docstring) of variant `v`; `mj` is the make_junk module, `paths` the input
+    files by name for the host's `stream_dump --seek`."""
     short = v.removeprefix('mp3nav_rs_')
-    gated = [(a, k) for a in ('frame', 'stream') for k in mj.KINDS if (a, k) not in JUNK_PENDING]
     data = mj.build()
     cand = {n: mj.candidates(b) for n, b in data.items()}
     for api, fname, variant in (('frame', f'r_{short}_junk.json', v), ('stream', f'r_{short}_stream_junk.json', v + '_stream')):
@@ -373,11 +380,19 @@ def junk_gates(g, out, v, mj):
             ok = isinstance(r, dict) and r.get('rc') == 0 and 'total' in r and ('calls' in r or 'max_call_instr' in r)
             return r if ok else None
 
-        def maxcall(r):
-            return max((c[1] for c in r['calls']), default=0) if 'calls' in r else r['max_call_instr']
-
         def stack(r):
             return max((c[2] for c in r['calls']), default=0) if 'calls' in r else r['stack']
+
+        def work(r):
+            """Instructions of the run, without a stream's seeks (their own bound, below)."""
+            return sum(c[1] for c in r['calls'] if c[0] != SEEK) if api == 'stream' else r['total']
+
+        def factor(r, name):
+            """The largest call over its limit: SPEC 6.1 Limits, with R19's seek and R22's candidates (stream)."""
+            if api == 'frame':
+                return r['max_call_instr'] / (WORK_BASE + WORK_PER_BYTE * r['file_len'])
+            return max((c[1] / ((SEEK_FRAMES if c[0] == SEEK else 1) * WORK_BASE + WORK_PER_BYTE * r['file_len']
+                                + WORK_PER_CAND * cand[name]) for c in r['calls']), default=0)
         runs = {(k, n): get(k, n) for k in mj.KINDS for n in mj.LENGTHS}
         bad = [mj.name(k, n) for (k, n), r in runs.items() if r is None]
         short_ok = all(r is not None and r['file_len'] >= mj.SHORT for (k, n), r in runs.items() if n == '512k')
@@ -387,24 +402,28 @@ def junk_gates(g, out, v, mj):
         peak = max((stack(r) for r in runs.values() if r), default=None)
         g.gate(f'T7 {v} junk {api} (B)', 'none' if peak is None else peak, f'<= {T7}',
                not bad and peak is not None and peak <= T7)
+        if api == 'stream':
+            names = [mj.name(k, n) for k in mj.KINDS for n in mj.LENGTHS]
+            diff = [n for n in names if not (host and seek_match(files.get(n), paths.get(n), host, DAMAGED_SEEKS))]
+            g.gate(f'junk {v} stream seek PCM = host', f'{len(names) - len(diff)}/{len(names)}', 'all', not diff, ' '.join(diff))
         for kind in mj.KINDS:
             a, b = runs[kind, '512k'], runs[kind, '2m']
             label = f'junk {v} {api} {kind} (instr/B)'
             if a is None or b is None or b['file_len'] <= a['file_len']:
                 g.gate(label, 'none', '<= 16', False, 'not run')
                 continue
-            c = cand.get(mj.name(kind, '2m'), 0) - cand.get(mj.name(kind, '512k'), 0) if api == 'stream' else 0
+            na, nb = mj.name(kind, '512k'), mj.name(kind, '2m')
+            c = cand[nb] - cand[na] if api == 'stream' else 0
             term = WORK_PER_CAND if api == 'stream' else 0
-            slope = (b['total'] - a['total'] - term * c) / (b['file_len'] - a['file_len'])
-            per = (b['total'] - a['total'] - WORK_PER_BYTE * (b['file_len'] - a['file_len'])) / c if c else 0
-            over = [r for r in (a, b) if maxcall(r) > WORK_BASE + WORK_PER_BYTE * r['file_len']
-                    + term * cand.get(mj.name(kind, '512k' if r is a else '2m'), 0)]
-            worst = max(maxcall(r) for r in (a, b))
-            note = f'worst call {worst}' + (f'; {c} more candidates, {per:.0f} instr each' if c else '')
+            dwork, dlen = work(b) - work(a), b['file_len'] - a['file_len']
+            slope = (dwork - term * c) / dlen
+            per = (dwork - WORK_PER_BYTE * dlen) / c if c else 0
+            f = max(factor(a, na), factor(b, nb))
+            note = f'worst call {f:.2f} of its limit' + (f'; {c} more candidates, {per:.0f} instr each' if c else '')
             if (api, kind) in JUNK_PENDING:
                 g.info(label, f'{slope:.1f}', f'reported; {note}')
             else:
-                g.gate(label, f'{slope:.1f}', '<= 16', slope <= SLOPE and not over, note + (f'; over per-call bound' if over else ''))
+                g.gate(label, f'{slope:.1f}', '<= 16', slope <= SLOPE and f <= 1, note)
 
 
 def stream_gates(g, out, v, manifest, spec, paths, host, empty):
@@ -423,7 +442,8 @@ def stream_gates(g, out, v, manifest, spec, paths, host, empty):
         thumb = 'thumb' in suffix
         files = load(g, out / f'r_{short}_{suffix}.json', v + ('_stream_thumb' if thumb else '_stream'), thumb)
         bad = [n for n in names if not run_ok(files.get(n)) or files[n].get('onstack') != onstack
-               or files[n].get('full') != full or [q['target'] for q in files[n]['seeks']] != list(seeks)]
+               or files[n].get('full') != full
+               or ([q['target'] for q in files[n]['seeks']] != list(seeks) and files[n].get('open_rc') == 0)]
         g.gate(f'stream {v} {suffix} runs', f'{len(names) - len(bad)}/{len(names)}', 'all', names and not bad,
                ' '.join(bad))
         for n in names:     # header candidates of the input, for the per-call bound (R22)
@@ -433,7 +453,7 @@ def stream_gates(g, out, v, manifest, spec, paths, host, empty):
 
     # PCM against the host's stream_dump (every run but --check: its input is truncated)
     for label, suffixes in (('PCM', ('stream', 'stream_l12', 'stream_damaged')),
-                            ('seek PCM', ('stream_seek', 'stream_onstack', 'stream_thumb', 'stream_thumb_onstack'))):
+                            ('seek PCM', ('stream_seek', 'stream_damaged', 'stream_onstack', 'stream_thumb', 'stream_thumb_onstack'))):
         total, diff = 0, []
         for suffix in suffixes:
             files, names, _ = runs[suffix]
@@ -489,14 +509,15 @@ def stream_gates(g, out, v, manifest, spec, paths, host, empty):
     files, names, _ = runs['stream_damaged']
     dok = [(n, files[n]) for n in names if run_ok(files.get(n))]
     over = {}
-    for kind in (OPEN, READ):
+    for kind in (OPEN, READ, SEEK):
         (instr, name, limit), o = worst(dok, kind, True)
         over[kind] = (instr, name, limit, o)
-    allover = over[OPEN][3] + over[READ][3]
+    allover = over[OPEN][3] + over[READ][3] + over[SEEK][3]
     g.gate(f'SPEC 7 {v} stream damaged', f'{len(dok) - len(set(x.split(":")[0] for x in allover))}/{len(names)}', 'all',
            names and len(dok) == len(names) and not allover and not empty,
            f'worst read {over[READ][1]}: {over[READ][0]} instr (limit {over[READ][2]}), worst open '
-           f'{over[OPEN][1]}: {over[OPEN][0]} (limit {over[OPEN][2]})' + (f'; over {allover}' if allover else '')
+           f'{over[OPEN][1]}: {over[OPEN][0]} (limit {over[OPEN][2]}), worst seek {over[SEEK][1]}: {over[SEEK][0]} '
+           f'(limit {over[SEEK][2]})' + (f'; over {allover}' if allover else '')
            + (f'; no files in {", ".join(f"{d}/" for d in empty)}' if empty else ''))
 
     # memory (SPEC 6.1): mp3nav_memsize(8192), measured on the target
@@ -607,7 +628,7 @@ def main():
             ('stream_seek', list(STREAM_SEEK), False, False, SEEKS, False),
             ('stream_check', list(STREAM_CHECK), False, True, CHECK_SEEKS, True),
             ('stream_onstack', list(STREAM_CHECK), True, True, ONSTACK_SEEKS, False),
-            ('stream_damaged', [p.name for p in damaged], False, True, (), False),
+            ('stream_damaged', [p.name for p in damaged], False, True, DAMAGED_SEEKS, False),
             ('stream_thumb', list(CHECK), False, True, THUMB_SEEKS, False),
             ('stream_thumb_onstack', list(CHECK), True, True, THUMB_SEEKS, False)]
     missing = sorted({n for sp in spec for n in sp[1]} - set(by_name))
@@ -618,8 +639,14 @@ def main():
             stream_gates(g, out, v, manifest, spec, by_name, host, empty)
     make_junk = module(HERE / 'make_junk.py')
     g.gate('junk inputs found', len(make_junk.build()), len(make_junk.NAMES), len(make_junk.build()) == len(make_junk.NAMES))
-    for v in RUNS:
-        junk_gates(g, out, v, make_junk)
+    with tempfile.TemporaryDirectory() as tmp:
+        jdir = pathlib.Path(tmp) / 'junk'
+        jdir.mkdir()
+        for n, b in make_junk.build().items():
+            (jdir / n).write_bytes(b)
+        host = Host(stream_checks.build(), tmp)
+        for v in RUNS:
+            junk_gates(g, out, v, make_junk, host, {n: jdir / n for n in make_junk.NAMES})
     notes = [f'{", ".join(g.skipped)} skipped: MP3NAV_MUSIC unset'] if g.skipped else []
     if tc is None:
         notes.append('toolchain not recorded')
