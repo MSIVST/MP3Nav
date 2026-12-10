@@ -7,6 +7,14 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+
 [dependencies]
 libfuzzer-sys = "0.4"
 mp3nav-check = { path = "../crates/mp3nav-check" }
