@@ -25,7 +25,13 @@ pass. Its first run found three harness artifacts, fixed in the gate: the adapte
 32-bit (compared masked; a Xing F=0xFFFFFFFF tell exceeds 2^32), transient Unicorn allocation
 failures under parallel load (one retry), and a read discarding a LAME trim decodes several
 frames (the limit model takes per-call frames from `work_dump --frames`). `gates.py` now gates
-the stream `alt`/`desc` slopes (12.5/11.8 and 11.7/10.8 instr/B ≤ 16).
+the stream `alt`/`desc` slopes (12.5/11.8 and 11.7/10.8 instr/B ≤ 16). The 6 h pre-campaign
+(both targets on the task-5 head) found no decoder defect: frame 9,581,555 execs at coverage
+1951 clean; stream 2,282,497 execs at coverage 2635 with 30 crashes all from one oracle
+composition flaw — after-seek segment reads in the identity runs end at capacity-dependent
+positions that later seeks truncate — fixed in `mp3nav-check` with reproducers under
+`fuzz/regress/stream/` (every artifact passes at the fixed head). Minimized corpora: 911 frame
+and 1195 stream files.
 
 | Document | Content |
 |---|---|
