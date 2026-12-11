@@ -265,9 +265,17 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Reads at most `count` times, stopping at the end or the first error.
+    /// Reads after a seek until the segment holds `SEGMENT_SAMPLES` samples per channel
+    /// (or the stream ends or errors): a sample-based segment ends at the same position at
+    /// every capacity, unlike a call-counted one — with a call-counted segment, a later seek
+    /// to the end discards different amounts of unread audio at different capacities, and the
+    /// identity comparison then differs by construction (pre-campaign fuzzing, 2026-12-11).
     fn read_upto(&mut self, capacity: usize, count: usize) -> Result<(), String> {
-        for _ in 0..count {
+        if count == 0 {
+            return Ok(());
+        }
+        let ch = usize::from(self.stream.channels()).max(1);
+        while self.segment.len() / ch < SEGMENT_SAMPLES {
             match self.read_once(capacity)? {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
@@ -300,6 +308,9 @@ impl<'a> Runner<'a> {
         }
     }
 }
+
+/// Samples per channel read after each seek before the next seek (see `Runner::read_upto`).
+const SEGMENT_SAMPLES: usize = 4608;
 
 /// The `no end` bound of plan 4, task 2: `(input bytes + 1) * 1152 / capacity + 64` read calls,
 /// plus slack for the seeks' own reads.
