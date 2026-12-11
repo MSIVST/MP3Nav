@@ -266,10 +266,10 @@ impl<'a> Runner<'a> {
     }
 
     /// Reads after a seek until the segment holds `SEGMENT_SAMPLES` samples per channel
-    /// (or the stream ends or errors): a sample-based segment ends at the same position at
-    /// every capacity, unlike a call-counted one — with a call-counted segment, a later seek
-    /// to the end discards different amounts of unread audio at different capacities, and the
-    /// identity comparison then differs by construction (pre-campaign fuzzing, 2026-12-11).
+    /// (or the stream ends or errors). Only the seek-independence check uses segments (the
+    /// same capacity on both sides): the identity runs read none, because any segment ends
+    /// at a capacity-dependent position and the next seek discards the unread remainder
+    /// (pre-campaign fuzzing, 2026-12-11).
     fn read_upto(&mut self, capacity: usize, count: usize) -> Result<(), String> {
         if count == 0 {
             return Ok(());
@@ -434,8 +434,12 @@ pub fn check_stream(data: &[u8]) -> Result<(), String> {
     let (settings, input) = Settings::parse(data);
     let params = settings.params();
     let whole = Params { reads: Reads::Whole, capacity: 2304, ..params };
-    let primary = run(input, &params, &settings.seeks, false, 4, true)?;
-    let reference = run(input, &whole, &settings.seeks, false, 4, true)?;
+    // No segment reads in the identity runs: any segment (call- or sample-counted) ends at a
+    // capacity-dependent position, and the next seek discards the unread remainder, so totals
+    // differ by construction (pre-campaign findings, 2026-12-11). Segments are exercised by
+    // the seek-independence check below, at one capacity on both sides.
+    let primary = run(input, &params, &settings.seeks, false, 0, true)?;
+    let reference = run(input, &whole, &settings.seeks, false, 0, true)?;
     if !primary.same_run(&reference) {
         return Err(format!("identity (settings vs whole reads, capacity 2304): {}", primary.diff(&reference)));
     }
