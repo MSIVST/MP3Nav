@@ -1,4 +1,5 @@
-//! `work_dump [--frame | --stream] [--window N] [--seek T]... FILE...` (needs the `work` feature):
+//! `work_dump [--frame | --stream] [--window N] [--forward] [--frames] [--seek T]... FILE...`
+//! (needs the `work` feature):
 //! decodes each FILE to the end through the frame API or the stream API (default, whole reads,
 //! capacity 1,152), then, on the stream, seeks to each T and reads 4 times. Every call's work
 //! counters are checked against `docs/bounded-work.md`'s invariants (`Work::check`). Prints one
@@ -69,6 +70,7 @@ fn sha256(data: &[u8]) -> String {
 struct Checks {
     window: usize,
     calls: usize,
+    frames: Vec<u64>,
     scan: (u64, u64),
     moved: (u64, u64),
     fail: Option<String>,
@@ -76,11 +78,12 @@ struct Checks {
 
 impl Checks {
     fn new(window: usize) -> Self {
-        Checks { window, calls: 0, scan: (0, 1), moved: (0, 1), fail: None }
+        Checks { window, calls: 0, frames: Vec::new(), scan: (0, 1), moved: (0, 1), fail: None }
     }
 
     fn call(&mut self, call: &str, w: Work) {
         self.calls += 1;
+        self.frames.push(w.frames);
         let scan = (w.scan, (3 * w.bytes + 64 * w.cands).max(1));
         let moved = (w.moved, (A * w.bytes + self.window as u64 * (w.frames + 2)).max(1));
         // Worst = highest count / limit (compared by cross-multiplying).
@@ -115,9 +118,9 @@ fn frame_run(data: &[u8], c: &mut Checks) -> Vec<i16> {
     pcm
 }
 
-fn stream_run(data: &[u8], seeks: &[u64], c: &mut Checks) -> Vec<i16> {
+fn stream_run(data: &[u8], seeks: &[u64], forward: bool, c: &mut Checks) -> Vec<i16> {
     let mut win = vec![0u8; c.window];
-    let mut src = source(data, Reads::Whole, false);
+    let mut src = source(data, Reads::Whole, forward);
     let mut s = Box::new(Stream::default());
     let open = s.open(&mut win, &mut src);
     c.call("open", s.work());
@@ -139,23 +142,29 @@ fn stream_run(data: &[u8], seeks: &[u64], c: &mut Checks) -> Vec<i16> {
         let r = s.seek(&mut win, &mut src, t);
         c.call(&format!("seek({t})"), s.work());
         if r.is_err() {
-            break;
+            continue;
         }
         for i in 1..=4 {
-            let _ = s.read(&mut win, &mut src, &mut buf);
+            let r = s.read(&mut win, &mut src, &mut buf);
             c.call(&format!("seek({t})read#{i}"), s.work());
+            if matches!(r, Ok(0) | Err(_)) {
+                break;
+            }
         }
     }
     pcm
 }
 
 fn main() {
-    let (mut frame, mut window, mut seeks, mut files) = (false, 8192usize, Vec::new(), Vec::new());
+    let (mut frame, mut forward, mut print_frames, mut window, mut seeks, mut files) =
+        (false, false, false, 8192usize, Vec::new(), Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--frame" => frame = true,
             "--stream" => frame = false,
+            "--forward" => forward = true,
+            "--frames" => print_frames = true,
             "--window" => window = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             "--seek" => seeks.push(args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage())),
             _ if a.starts_with("--") => usage(),
@@ -173,7 +182,7 @@ fn main() {
         });
         let name = std::path::Path::new(f).file_name().map_or(f.clone(), |n| n.to_string_lossy().into_owned());
         let mut c = Checks::new(if frame { 0 } else { window });
-        let pcm = if frame { frame_run(&data, &mut c) } else { stream_run(&data, &seeks, &mut c) };
+        let pcm = if frame { frame_run(&data, &mut c) } else { stream_run(&data, &seeks, forward, &mut c) };
         match &c.fail {
             Some(why) => {
                 failed = true;
@@ -181,8 +190,16 @@ fn main() {
             }
             None => {
                 let raw: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let frames = if print_frames {
+                    format!(
+                        " frames={}",
+                        c.frames.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
+                    )
+                } else {
+                    String::new()
+                };
                 println!(
-                    "{name} calls={} worst_scan={}/{} worst_moved={}/{} pcm={} ok",
+                    "{name} calls={} worst_scan={}/{} worst_moved={}/{} pcm={} ok{frames}",
                     c.calls,
                     c.scan.0,
                     c.scan.1,

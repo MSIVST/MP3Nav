@@ -20,7 +20,7 @@ void stream_mark(unsigned long seq, unsigned long kind, long result, unsigned lo
    __asm__ volatile ("" : : "r" (seq), "r" (kind), "r" (result), "r" (skipped) : "memory");
 }
 
-struct memsrc { const unsigned char *p; unsigned long len, pos; };
+struct memsrc { const unsigned char *p; unsigned long len, pos; int forward; };
 static struct memsrc src;
 
 static size_t ms_read(void *ptr, size_t size, size_t nmemb, void *ds)
@@ -37,6 +37,7 @@ static size_t ms_read(void *ptr, size_t size, size_t nmemb, void *ds)
 static int ms_seek(void *ds, long long off, int whence)
 {
    struct memsrc *m = ds;
+   if (m->forward) return -1;              /* a forward-only source (plan 4 task 5) */
    long long base = whence == 0 ? 0 : whence == 1 ? (long long)m->pos : whence == 2 ? (long long)m->len : -1;
    if (base < 0 || base + off < 0 || base + off > (long long)m->len) return -1;
    m->pos = (unsigned long)(base + off);
@@ -52,10 +53,12 @@ void stream_main(struct bench_ctx *c)
 {
    struct stream_ctx *x = (struct stream_ctx *)STREAM_CTX;
    int onstack = (x->flags & STREAM_ONSTACK) != 0;
+   int forward = (x->flags & STREAM_FORWARD) != 0;
+   unsigned long window = x->window ? x->window : MP3NAV_DEFAULT_WINDOW;
    mp3nav_stream *s = 0;
    unsigned long seq = 0, sp, i, k;
    long long d;
-   size_t n = mp3nav_memsize(MP3NAV_DEFAULT_WINDOW);
+   size_t n = mp3nav_memsize(window);
    void *mem;
    int r, ch;
 
@@ -67,11 +70,14 @@ void stream_main(struct bench_ctx *c)
    src.p = c->in;
    src.len = c->in_len;
    src.pos = 0;
+   src.forward = forward;
    stream_mark(seq++, MARK_BEGIN, 0, 0);
    if (onstack)
       r = mp3nav_open_onstack(run_on_stack, stream_priv, STREAM_PRIV_WORDS, &s, mem, n, &src, &cb);
+   else if (!forward && window == MP3NAV_DEFAULT_WINDOW)
+      r = mp3nav_open_memory(&s, mem, n, c->in, c->in_len);   /* the gates' runs: unchanged */
    else
-      r = mp3nav_open_memory(&s, mem, n, c->in, c->in_len);
+      r = mp3nav_open(&s, mem, n, &src, &cb);                  /* replay: its window/seekability */
    x->open_rc = r;
    stream_mark(seq++, MARK_OPEN, r, r == MP3NAV_OK ? mp3nav_skipped_frames(s) : 0);
    if (r != MP3NAV_OK) return;

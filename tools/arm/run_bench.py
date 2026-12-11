@@ -47,7 +47,7 @@ PAINT = 0xDEADBEEF
 FLUSH_EVERY = 200          # calls between translation-cache flushes (Unicorn 2.1.4 JIT fault workaround)
 CTX_FMT = '<12I'           # struct bench_ctx
 TIMEOUT_US = 3600 * 1000000
-STREAM_CTX_FMT = '<26I'    # struct stream_ctx (bench.h), at CTX + 0x100
+STREAM_CTX_FMT = '<27I'    # struct stream_ctx (bench.h), at CTX + 0x100
 MARK_BEGIN, MARK_OPEN, MARK_READ, MARK_SEEK = 0, 1, 2, 3
 MARK_NAMES = {MARK_OPEN: 'open', MARK_READ: 'read', MARK_SEEK: 'seek'}
 STACK_WINDOW = 0x4000      # bytes below stream_main's SP that are painted and measured after each call
@@ -111,9 +111,12 @@ def run(m, mp3, check=False, dump_at=None):
     uc.hook_add(UC_HOOK_MEM_INVALID, lambda u, a, addr, size, v, d: faults.append((a, hex(addr), size)) and False)
     icount, unaligned = [0], []
     if check:
-        def on_insn(u, addr, size, d):
-            icount[0] += 1
-        uc.hook_add(UC_HOOK_CODE, on_insn)
+        if check is True:  # full --check (gates): per-instruction count vs block count
+            def on_insn(u, addr, size, d):
+                icount[0] += 1
+            uc.hook_add(UC_HOOK_CODE, on_insn)
+        # check='unaligned' (the replay) keeps only the access hook below: the
+        # per-instruction hook above costs ~25x and counts what the block hook already does.
 
         def on_access(u, a, addr, size, v, d):
             if (size in (2, 4) and addr % size) or (size == 8 and addr % 4):
@@ -169,7 +172,7 @@ def painted_depth(uc, lo, size, top):
     return top - (lo + 4 * touched)
 
 
-def run_stream(m, mp3, full, seeks, onstack, check=False):
+def run_stream(m, mp3, full, seeks, onstack, check=False, window=8192, forward=False):
     """One stream run (adapt_stream_api.c); see the module docstring."""
     s = m['syms']
     out_cap = 48000 * 2 * 120
@@ -188,8 +191,9 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
     uc.mem_write(IN, mp3)
     uc.mem_write(CTX, struct.pack(CTX_FMT, IN, len(mp3), OUT, out_cap, 0, 0, 0, 0, 0, 0, 0, 0))
     targets = list(seeks) + [0] * (8 - len(seeks))
-    uc.mem_write(CTX + 0x100, struct.pack(STREAM_CTX_FMT, (1 if full else 0) | (2 if onstack else 0), len(seeks),
-                                          *targets, *([0] * 16)))
+    uc.mem_write(CTX + 0x100, struct.pack(STREAM_CTX_FMT,
+                                          (1 if full else 0) | (2 if onstack else 0) | (8 if forward else 0),
+                                          len(seeks), *targets, *([0] * 16), window))
     uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
     uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
     uc.reg_write(UC_ARM_REG_CPSR, 0x1DF)
@@ -222,9 +226,12 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
     uc.hook_add(UC_HOOK_MEM_INVALID, lambda u, a, addr, size, v, d: faults.append((a, hex(addr), size)) and False)
     icount, unaligned = [0], []
     if check:
-        def on_insn(u, addr, size, d):
-            icount[0] += 1
-        uc.hook_add(UC_HOOK_CODE, on_insn)
+        if check is True:  # full --check (gates): per-instruction count vs block count
+            def on_insn(u, addr, size, d):
+                icount[0] += 1
+            uc.hook_add(UC_HOOK_CODE, on_insn)
+        # check='unaligned' (the replay) keeps only the access hook below: the
+        # per-instruction hook above costs ~25x and counts what the block hook already does.
 
         def on_access(u, a, addr, size, v, d):
             if (size in (2, 4) and addr % size) or (size == 8 and addr % 4):
@@ -247,7 +254,7 @@ def run_stream(m, mp3, full, seeks, onstack, check=False):
         uc.ctl_flush_tb()
 
     c = struct.unpack(CTX_FMT, uc.mem_read(CTX, 48))
-    x = struct.unpack(STREAM_CTX_FMT, uc.mem_read(CTX + 0x100, 104))
+    x = struct.unpack(STREAM_CTX_FMT, uc.mem_read(CTX + 0x100, 27 * 4))
     rc, samples, heap_peak = signed(c[4]), c[7], c[10]
     open_rc, end_rc, ch, rate, dur_lo, dur_hi, exact, memsize = (signed(x[10]), signed(x[11]), signed(x[12]),
                                                                   signed(x[13]), x[14], x[15], x[16], x[17])

@@ -41,10 +41,12 @@ struct stream_ctx {
    unsigned long exact;
    unsigned long memsize;               /* out: mp3nav_memsize(MP3NAV_DEFAULT_WINDOW) */
    unsigned long tells[STREAM_MAX_SEEKS]; /* out: mp3nav_tell right after each seek */
+   unsigned long window;                  /* in: input window bytes (0 = MP3NAV_DEFAULT_WINDOW); plan 4 task 5 */
 };
 #define STREAM_CTX (BENCH_CTX + 0x100UL)
 #define STREAM_FULL 1UL
 #define STREAM_ONSTACK 2UL
+#define STREAM_FORWARD 8UL                /* in: forward-only source (no length, no seeks) */
 #define STREAM_LINK 4UL                 /* never set: makes the link keep the frame API calls below */
 /* stream_mark(seq, kind, result, skipped): no-op the runner hooks after each stream call. */
 enum { MARK_BEGIN = 0, MARK_OPEN = 1, MARK_READ = 2, MARK_SEEK = 3 };

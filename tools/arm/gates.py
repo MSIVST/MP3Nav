@@ -312,7 +312,9 @@ def seek_match(r, path, host, targets):
         h, pcm = host.run(path, q['target'])
         n = q['samples'] * r['channels'] * 2
         if h is None or q['rc'] != h['seek'] or len(pcm) < n or hashlib.sha256(pcm[:n]).hexdigest() != q['sha256'] \
-                or q['tell'] != h['seek_tell'] or q.get('skipped') != h.get('seek_skipped'):
+                or q['tell'] != (h['seek_tell'] & 0xFFFFFFFF) or q.get('skipped') != h.get('seek_skipped'):
+            # The adapter ctx stores tell in a 32-bit unsigned long; the core tell is u64
+            # (a Xing F=0xFFFFFFFF file's tell exceeds 2^32). Compare the low 32 bits.
             return False
         reads = q['reads']
         if q['rc'] == 0 and not ((len(reads) == 4 and all(x > 0 for x in reads)) or
@@ -321,15 +323,23 @@ def seek_match(r, path, host, targets):
     return True
 
 
-def call_limits(r, damaged):
-    """[(kind, instructions, limit)] per call of a run: SPEC 6.1 Limits (R19 for the seek)."""
+def call_limits(r, damaged, frames=None):
+    """[(kind, instructions, limit)] per call of a run: SPEC 6.1 Limits (R19 for the seek).
+
+    `frames`, when given and aligned with r['calls'], is the host work counters' per-call frame
+    count (decoded, dropped or scanned; work_dump --frames): open/read limits then use it, as
+    SPEC 6.1 bounds per frame decoded — a read discarding a large LAME trim decodes several
+    frames while returning one frame's samples, which the skipped-delta model misses."""
+    use_frames = frames if frames is not None and len(frames) == len(r['calls']) else None
     out, prev = [], 0
     cand = WORK_PER_CAND * r.get('cand', 0)   # set by stream_gates only: the frame API returns at each candidate
-    for kind, instr, _stack, _priv, _res, skipped in r['calls']:
+    for i, (kind, instr, _stack, _priv, _res, skipped) in enumerate(r['calls']):
         if kind == OPEN:
             limit = WORK_BASE + WORK_PER_BYTE * r['file_len'] + cand
         elif kind == SEEK:
             limit = WORK_BASE * SEEK_FRAMES + WORK_PER_BYTE * r['file_len'] + cand
+        elif use_frames is not None:
+            limit = WORK_BASE * max(1, frames[i]) + WORK_PER_BYTE * r['file_len'] + cand
         elif damaged:
             limit = WORK_BASE * (1 + max(0, skipped - prev)) + WORK_PER_BYTE * r['file_len'] + cand
         else:
@@ -354,10 +364,10 @@ def worst(pairs, kind, damaged):
 
 # Reported, not gated: frame d1 (a valid header every third byte: the frame API decodes or drops a frame
 # per header; its calls return at each candidate, so the per-call bound holds, and the slope is not a
-# SPEC 7 term, R21, R22) and `alt` and `desc` (R24), crafted zero-run layouts that defeat the stream's
-# one-run memo: SPEC 6.1's Known gap (plan 4). Their runs must still end (rc 0) within T7, and the
-# stream's seek output must equal the host's.
-JUNK_PENDING = {('frame', 'd1'), ('frame', 'alt'), ('frame', 'desc'), ('stream', 'alt'), ('stream', 'desc')}
+# SPEC 7 term, R21, R22) and frame `alt`/`desc`. The stream's `alt`/`desc` slopes were gated from plan 4
+# task 5: with the zero-run table (task 1) they measure ~12.5 and ~11.6 instr/B, within the 16 bound
+# (R24's known gap is closed for the slopes; the runs still must end within T7 and match the host).
+JUNK_PENDING = {('frame', 'd1'), ('frame', 'alt'), ('frame', 'desc')}
 _mj = None
 
 

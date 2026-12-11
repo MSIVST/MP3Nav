@@ -16,7 +16,16 @@ Task 4: the carry-forwards from plans 1–3 (null empty frame input is TRUNCATED
 claiming under 32 bytes is not a tag, `Window` limit 0 ends at once, `stream_dump` reports each
 call's C result, the frame after an incompatible one needs confirming) plus the missing pinning
 tests; `stream_checks.py` takes its channel count from ffprobe and the ARM seek gate compares
-post-seek skipped counts.
+post-seek skipped counts. Task 5: the ARM replay gate (`tools/arm/replay.py`, with
+`tools/fuzz/settings.py` as the Python twin of `Settings::parse`, checked against
+`check_files --print-settings`): the fuzz corpus (654 frame and 746 stream files), the malformed
+set, the junk kinds and, with `--ha`, the HydrogenAudio pack, in both builds through both APIs
+against the host (PCM, `tell`, post-seek skipped, T7, §7 limits, sampled unaligned checks). All
+pass. Its first run found three harness artifacts, fixed in the gate: the adapter ctx `tell` is
+32-bit (compared masked; a Xing F=0xFFFFFFFF tell exceeds 2^32), transient Unicorn allocation
+failures under parallel load (one retry), and a read discarding a LAME trim decodes several
+frames (the limit model takes per-call frames from `work_dump --frames`). `gates.py` now gates
+the stream `alt`/`desc` slopes (12.5/11.8 and 11.7/10.8 instr/B ≤ 16).
 
 | Document | Content |
 |---|---|
@@ -198,6 +207,7 @@ python -P tools/work_checks.py            # host work gate: every call's counter
 python -P tools/fetch_refs.py refs        # fetch pinned reference sources into refs/
 python -P tools/arm/build_arm.py target/arm --thumb-harness   # ARM1176 builds (pinned nightly, Arm GNU 14.2)
 python -P tools/arm/gates.py target/arm --require-music   # ARM gates, after the run_bench.py runs in its docstring
+python -P tools/arm/replay.py target/arm --require-corpus --ha   # ARM replay gate (plan 4 task 5; MP3NAV_CORPUS)
 ```
 
 Crates: `mp3nav-core` (no_std decoder), `mp3nav-ffi` (C ABI staticlib for ARM; host tests only).
