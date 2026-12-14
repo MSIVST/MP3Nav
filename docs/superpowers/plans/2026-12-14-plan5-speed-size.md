@@ -100,6 +100,9 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
+- `BitReader::read_bit` fast sign read in `huffman::value`/`quad`:
+  +131k instr net (+0.06%) — `peek(1)` was already specialised by the
+  compiler; the reshuffle absorbed the local gain. Reverted.
 - `BitReader::peek8` 2-byte fast path for `huffman::symbol` (all LUT peeks
   ≤8 bits): first version lacked the window mask (caught by
   `intensity_top_band_end_to_end`); fixed, it measured −38k instr net
