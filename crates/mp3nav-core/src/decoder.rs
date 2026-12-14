@@ -205,6 +205,45 @@ impl Decoder {
         }
     }
 
+    /// One granule's channels: scalefactors, Huffman decode and requantization, returning
+    /// each channel's Huffman end. Not inlined (plan 5): the iterator-chain locals belong
+    /// here rather than in `frame_l3`'s frame, the base of every call chain (T7); the two
+    /// loops' locals are disjoint, unlike the IMDCT splits that backfired.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_channels(
+        h: &Header,
+        si: &sideinfo::SideInfo,
+        gr: usize,
+        gcs: &[sideinfo::GranuleChannel; 2],
+        data: &[u8],
+        sf: &mut [Scalefactors; 2],
+        xr: &mut [[i32; 576]; 2],
+        work: &mut [i32; 576],
+        nch: usize,
+        intensity: bool,
+        start: &mut usize,
+    ) -> [usize; 2] {
+        let mut end = [0; 2];
+        let chans = gcs.iter().zip(&si.scfsi).zip(sf.iter_mut());
+        let chans = chans.zip(xr.iter_mut()).zip(&mut end);
+        for (ch, ((((gc, scfsi), sf_ch), xr_ch), end_ch)) in chans.enumerate().take(nch) {
+            let stop = *start + gc.part2_3_length as usize;
+            let (s, at) = read_bounded(data, *start, stop, |r| {
+                if h.is_lsf() {
+                    scalefactors::read_lsf(r, gc, ch == 1 && intensity)
+                } else {
+                    scalefactors::read_mpeg1(r, gc, scfsi, gr, sf_ch)
+                }
+            });
+            *sf_ch = s;
+            *end_ch = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
+            requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
+            *start = stop;
+        }
+        end
+    }
+
     /// A Layer III frame. Not inlined, so that its frame and the Layer I/II path's do not add up
     /// on the stack (SPEC T7).
     #[inline(never)]
@@ -263,23 +302,9 @@ impl Decoder {
         // The per-granule and per-channel arrays are walked with iterators, not indexed by gr
         // and ch: no bounds checks, so no panic path at any optimisation level (SPEC 3).
         for (gr, gcs) in si.gr.iter().enumerate().take(ngr) {
-            let mut end = [0; 2];
-            let chans = gcs.iter().zip(&si.scfsi).zip(sf.iter_mut());
-            let chans = chans.zip(xr.iter_mut()).zip(&mut end);
-            for (ch, ((((gc, scfsi), sf_ch), xr_ch), end_ch)) in chans.enumerate().take(nch) {
-                let stop = start + gc.part2_3_length as usize;
-                let (s, at) = read_bounded(data, start, stop, |r| {
-                    if h.is_lsf() {
-                        scalefactors::read_lsf(r, gc, ch == 1 && intensity)
-                    } else {
-                        scalefactors::read_mpeg1(r, gc, scfsi, gr, sf_ch)
-                    }
-                });
-                *sf_ch = s;
-                *end_ch = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
-                requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
-                start = stop;
-            }
+            let end = Self::decode_channels(
+                h, &si, gr, gcs, data, sf, xr, work, nch, intensity, &mut start,
+            );
             if nch == 2 {
                 stereo::process(h, &gcs[1], &sf[1], xr, end);
             }
