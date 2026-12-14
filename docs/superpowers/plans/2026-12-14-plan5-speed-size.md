@@ -67,6 +67,11 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Hybrid `win()` row-slice restructure (hoist `w.min`/`i.min` clamps):
+  identical instruction count (O3 already hoists/CSEs them; loop ranges prove
+  `i < 36`). Direct `y[2*m]` indexing in `dct4_18` fails the panic-free
+  link at opt-level "s" (bounds check not elided there) — keep `get_mut`.
+  The rotation-entry restructure (`9077ae9`, −0.17%) did pay.
 - minimp3's synth/IMDCT: float + SIMD (`f4` vectors) — not transferable under
   SPEC §3's no-float rule for `mp3nav-core`.
 
