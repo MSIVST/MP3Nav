@@ -273,9 +273,12 @@ def run_stream(m, mp3, full, seeks, onstack, check=False, window=8192, forward=F
         if kind == MARK_SEEK:
             # Frames dropped by this seek itself (the skipped counter is cumulative and this
             # run read to the end before seeking; the host's seek_skipped, seek-first, is the
-            # same quantity).
-            cur = {'target': seeks[len(seeks_out)], 'rc': res, 'tell': tells[len(seeks_out)],
-                   'skipped': sk - prev_sk, 'reads': [], 'samples': 0, 'h': hashlib.sha256()}
+            # same quantity). Seek 0 resets the counter (back to just-after-open: 0), so its
+            # delta would go negative; report the cumulative value there, as the host does.
+            tgt = seeks[len(seeks_out)]
+            cur = {'target': tgt, 'rc': res, 'tell': tells[len(seeks_out)],
+                   'skipped': sk if tgt == 0 else sk - prev_sk, 'reads': [], 'samples': 0,
+                   'h': hashlib.sha256()}
             seeks_out.append(cur)
         elif kind == MARK_READ:
             if res > 0:
