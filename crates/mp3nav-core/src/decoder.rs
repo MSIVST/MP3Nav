@@ -229,9 +229,19 @@ impl Decoder {
         start: &mut usize,
     ) -> [usize; 2] {
         let mut end = [0; 2];
-        let chans = gcs.iter().zip(&si.scfsi).zip(sf.iter_mut());
-        let chans = chans.zip(xr.iter_mut()).zip(&mut end);
-        for (ch, ((((gc, scfsi), sf_ch), xr_ch), end_ch)) in chans.enumerate().take(nch) {
+        // Index-based (plan 5), not a 5-way zip chain: the nested iterator state sat in
+        // this frame (392 B at O3), on the stack setter chain for scalefactors-heavy
+        // files. `get` keeps it panic-free at every optimisation level.
+        for ch in 0..nch {
+            let (Some(gc), Some(scfsi), Some(sf_ch), Some(xr_ch), Some(end_ch)) = (
+                gcs.get(ch),
+                si.scfsi.get(ch),
+                sf.get_mut(ch),
+                xr.get_mut(ch),
+                end.get_mut(ch),
+            ) else {
+                break;
+            };
             let stop = *start + gc.part2_3_length as usize;
             let (s, at) = read_bounded(data, *start, stop, |r| {
                 if h.is_lsf() {
