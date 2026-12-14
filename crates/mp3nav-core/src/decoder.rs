@@ -84,6 +84,9 @@ pub struct Decoder {
     sf: [Scalefactors; 2],
     /// Layers I and II: allocation and scalefactor indices of the current frame.
     side: Side,
+    /// Layer III: side information of the current frame. Kept in the state rather than a
+    /// `frame_l3` local (plan 5): ~112 B live across the whole frame otherwise.
+    si: sideinfo::SideInfo,
     /// The last `decode_frame` call's work (`work` feature).
     #[cfg(feature = "work")]
     counts: crate::work::Work,
@@ -107,6 +110,7 @@ impl Decoder {
             work: [0; 576],
             sf: [Scalefactors::default(); 2],
             side: Side::default(),
+            si: sideinfo::SideInfo::default(),
             #[cfg(feature = "work")]
             counts: crate::work::Work::default(),
         }
@@ -261,16 +265,18 @@ impl Decoder {
             self.reservoir.reset();
             return Err(DecodeError::Bad);
         };
-        let si = sideinfo::parse(side, h);
+        let parsed = sideinfo::parse(side, h);
         // The main data enters the reservoir even when the frame is dropped (SPEC 6, 7).
-        let mdb = si.as_ref().map_or(0, |s| s.main_data_begin as usize);
+        let mdb = parsed.as_ref().map_or(0, |s| s.main_data_begin as usize);
         let range = self.reservoir.push_frame(mdb, main);
-        let (Ok(si), Some(range)) = (si, range) else {
+        let (Ok(si), Some(range)) = (parsed, range) else {
             return Err(DecodeError::Bad);
         };
+        self.si = si;
         let (nch, ngr) = (h.channels(), h.granules());
         // iter().take, not `[..n]`: the size build keeps the slice range check, a panic path.
-        let bits: usize = si
+        let bits: usize = self
+            .si
             .gr
             .iter()
             .take(ngr)
@@ -291,6 +297,7 @@ impl Decoder {
             synth,
             work,
             sf,
+            si,
             ..
         } = self;
         let Some(data) = reservoir.bytes().get(range) else {
@@ -303,7 +310,7 @@ impl Decoder {
         // and ch: no bounds checks, so no panic path at any optimisation level (SPEC 3).
         for (gr, gcs) in si.gr.iter().enumerate().take(ngr) {
             let end = Self::decode_channels(
-                h, &si, gr, gcs, data, sf, xr, work, nch, intensity, &mut start,
+                h, si, gr, gcs, data, sf, xr, work, nch, intensity, &mut start,
             );
             if nch == 2 {
                 stereo::process(h, &gcs[1], &sf[1], xr, end);
