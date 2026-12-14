@@ -100,6 +100,12 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
+- Per-band pow2-factor specialization in the intensity loop (exact shift
+  forms for 0/ONE/2^31/2^30 factors, branched per band): **zero** measured
+  effect on either music profile (identical instruction counts — the
+  excerpts carry almost no intensity-coded bands) for +452 B text.
+  Reverted; correctness was verified (precision gate pass) so the forms
+  are available if intensity-heavy content ever profiles hot.
 - Batched Huffman sign reads (`value()` linbits+sign in one read, `quad()`
   signs from one `peek(4)`): +0.97% at 128k (the unconditional peek per
   quad, including empty ones, costs more than the per-sign reads it
