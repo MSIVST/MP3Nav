@@ -182,10 +182,14 @@ fn to_pcm(acc: i64) -> i16 {
 /// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
 fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
     // The OR of the magnitudes has the top bit of the largest.
-    let bits = 32
-        - s.iter()
-            .fold(0, |m, v| m | v.unsigned_abs())
-            .leading_zeros();
+    let m = s.iter().fold(0, |m, v| m | v.unsigned_abs());
+    if m == 0 {
+        // An all-zero slot's DCT is zero (plan 5): skip the graph; the window sums over the
+        // older history in `slot_unrounded` are unaffected.
+        *x = [0; 32];
+        return;
+    }
+    let bits = 32 - m.leading_zeros();
     let shift = bits.saturating_sub(DCT_INPUT_BITS);
     // Q26 to Q24 >> shift, rounded (halves up): floor((floor(v / 2^(shift + 1)) + 1) / 2).
     *x = dct2_32(&s.map(|v| ((v >> (shift + 1)) + 1) >> 1));
