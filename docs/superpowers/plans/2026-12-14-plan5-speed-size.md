@@ -67,6 +67,16 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Eliminating `WIN62`/`ROT62` (1,552 B) by widening `WIN31`/`ROT31` ×2^31:
+  not exact — the Q62 values are independently rounded and differ from the
+  widened Q31 values by up to 2^30 Q62 ulps (96 of 144 WIN entries). Using
+  Q31 constants in the i64 IMDCT lane injects per-rotation errors up to
+  ~6 Q26 units at extreme magnitudes, against §5 hybrid's RMS ≤ 2.5 /
+  max ≤ 20 Q26 bound. Rejected on precision analysis; revisit only with
+  measured §5 margins.
+- `EXP43` nibble packing (−512 B rodata): +956,956 instr (+0.42%, all in
+  requantize) on the 128k profile. Kept in reserve for the T8 milestone;
+  not worth it while speed gates are further from target than size.
 - Accumulator `BitReader` (u64 refill instead of 5-byte `peek` reloads):
   +13.3M instr (+5.9%) and +5.9 KiB text on ARM — fill/skip overhead per read
   exceeds the reload saved; the stateless 5-byte `peek` is better on ARM1176.
