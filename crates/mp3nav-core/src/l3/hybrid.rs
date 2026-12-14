@@ -47,14 +47,18 @@ const WIDE_FRAC: u32 = 8;
 /// that changes nothing, but lets the compiler prove the indexing in range where they are not
 /// inlined (no panic path at any optimisation level, SPEC 3).
 trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> {
+    type Rot: Copy + 'static;
     const ZERO: Self;
+    /// The lane's rotation table (`ROT31`/`ROT62`); callers slice the ranges they use, so no
+    /// per-rotation index clamp is needed (plan 5).
+    const ROTS: &'static [Self::Rot];
     fn load(x: i32) -> Self;
     /// self / 2, rounded down.
     fn half(self) -> Self;
     /// self sqrt(3)/2.
     fn sqrt3_2(self) -> Self;
-    /// (a + ib) e^(-it) for rotation `r` = (cos t, sin t) of `ROT31`/`ROT62`.
-    fn rot(a: Self, b: Self, r: usize) -> (Self, Self);
+    /// (a + ib) e^(-it) for rotation `(cos t, sin t)` from `ROTS`.
+    fn rot(a: Self, b: Self, e: Self::Rot) -> (Self, Self);
     /// self times value `i` of window `w`, in Q26, not clamped.
     fn win(self, w: usize, i: usize) -> i64;
     /// sat(ov + v) and sat(ov - v) of an overlap value and a `win` product.
@@ -79,6 +83,8 @@ const _: () = {
 };
 
 impl Lane for i32 {
+    type Rot = [i32; 2];
+    const ROTS: &'static [Self::Rot] = &ROT31;
     const ZERO: i32 = 0;
     fn load(x: i32) -> i32 {
         x
@@ -89,8 +95,7 @@ impl Lane for i32 {
     fn sqrt3_2(self) -> i32 {
         ((self as i64 * SQRT3_2_31 as i64 + (1 << 30)) >> 31) as i32
     }
-    fn rot(a: i32, b: i32, r: usize) -> (i32, i32) {
-        let [c, s] = ROT31[r.min(ROT31.len() - 1)];
+    fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
         let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
         (
             ((a * c + b * s + (1 << 30)) >> 31) as i32,
@@ -114,6 +119,8 @@ impl Lane for i32 {
 }
 
 impl Lane for i64 {
+    type Rot = [i64; 2];
+    const ROTS: &'static [Self::Rot] = &ROT62;
     const ZERO: i64 = 0;
     fn load(x: i32) -> i64 {
         (x as i64) << WIDE_FRAC
@@ -124,8 +131,7 @@ impl Lane for i64 {
     fn sqrt3_2(self) -> i64 {
         ((self as i128 * SQRT3_2_62 as i128 + (1 << 61)) >> 62) as i64
     }
-    fn rot(a: i64, b: i64, r: usize) -> (i64, i64) {
-        let [c, s] = ROT62[r.min(ROT62.len() - 1)];
+    fn rot(a: i64, b: i64, [c, s]: [i64; 2]) -> (i64, i64) {
         let (a, b, c, s) = (a as i128, b as i128, c as i128, s as i128);
         (
             ((a * c + b * s + (1 << 61)) >> 62) as i64,
@@ -164,26 +170,26 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
     let mut v = [(L::ZERO, L::ZERO); 9];
     for (n, v) in v.iter_mut().enumerate() {
         let (a, b) = (L::load(x[2 * n]), L::load(x[17 - 2 * n]));
-        *v = if n == 0 {
-            (a, b)
-        } else {
-            L::rot(a, b, PRE18 + n - 1)
-        };
+        *v = (a, b);
+    }
+    for (v, &e) in v[1..].iter_mut().zip(&L::ROTS[PRE18..PRE18 + 8]) {
+        *v = L::rot(v.0, v.1, e);
     }
     let mut a = [[(L::ZERO, L::ZERO); 3]; 3];
     for (n2, a) in a.iter_mut().enumerate() {
         *a = dft3(v[n2], v[n2 + 3], v[n2 + 6]);
     }
     // W9^(n2 m1): W9^1, W9^2, W9^2, W9^4 (entries 0, 1, 1, 2 of the W9 group).
+    let tw = &L::ROTS[W9..W9 + 3];
     let [_, [_, a11, a12], [_, a21, a22]] = &mut a;
-    for (v, p) in [(a11, 0), (a12, 1), (a21, 1), (a22, 2)] {
-        *v = L::rot(v.0, v.1, W9 + p);
+    for (v, e) in [(a11, tw[0]), (a12, tw[1]), (a21, tw[1]), (a22, tw[2])] {
+        *v = L::rot(v.0, v.1, e);
     }
     let mut y = [L::ZERO; 18];
     for m1 in 0..3 {
         for (m2, (re, im)) in dft3(a[0][m1], a[1][m1], a[2][m1]).into_iter().enumerate() {
             let m = m1 + 3 * m2;
-            let (zr, zi) = L::rot(re, im, POST18 + m);
+            let (zr, zi) = L::rot(re, im, L::ROTS[POST18 + m]);
             // m <= 8; `get_mut` keeps this free of panic paths at every optimisation level.
             if let Some(v) = y.get_mut(2 * m) {
                 *v = zr;
@@ -199,11 +205,11 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
 /// 6-point DCT-IV through a 3-point complex DFT (module docs).
 fn dct4_6<L: Lane>(x: &[i32; 6]) -> [L; 6] {
     let v0 = (L::load(x[0]), L::load(x[5]));
-    let v1 = L::rot(L::load(x[2]), L::load(x[3]), PRE6);
-    let v2 = L::rot(L::load(x[4]), L::load(x[1]), PRE6 + 1);
+    let v1 = L::rot(L::load(x[2]), L::load(x[3]), L::ROTS[PRE6]);
+    let v2 = L::rot(L::load(x[4]), L::load(x[1]), L::ROTS[PRE6 + 1]);
     let mut y = [L::ZERO; 6];
     for (m, (re, im)) in dft3(v0, v1, v2).into_iter().enumerate() {
-        let (zr, zi) = L::rot(re, im, POST6 + m);
+        let (zr, zi) = L::rot(re, im, L::ROTS[POST6 + m]);
         y[2 * m] = zr;
         y[5 - 2 * m] = -zi;
     }
