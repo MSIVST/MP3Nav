@@ -73,6 +73,12 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- In-place DCT-II-32 graph (butterfly + reversed-h DCT-IV + shuffle):
+  arithmetic identical (Lin graph test passed), `-s` stack peak −104 B and
+  `-s` text −328 B, but O3 `dct32` +165,456 instr (+0.07% total — memory
+  traffic replaces register-resident arrays). Rejected on speed; revisit
+  if the `-s` slot chain (`dct32` frame 712 B) ever becomes the T7 setter.
+  The O3 setter at 1,864 B is the `decode_channels` → `requantize` chain.
 - Synthesis window tap pairing/factoring: exact ± pair analysis over the
   `W` taps (512-mult FIR) finds **zero** cross-output coincidences
   (`w0=±w1`, `w0=±w3`, … per (j,m)) and within-output pairs only for
