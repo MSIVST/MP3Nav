@@ -100,6 +100,11 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
+- Batched Huffman sign reads (`value()` linbits+sign in one read, `quad()`
+  signs from one `peek(4)`): +0.97% at 128k (the unconditional peek per
+  quad, including empty ones, costs more than the per-sign reads it
+  replaces; −0.04% at 320k). Reverted. (320k profile also shows the short
+  path at ~2% — not worth in-place work there.)
 - `BitReader::read_bit` fast sign read in `huffman::value`/`quad`:
   +131k instr net (+0.06%) — `peek(1)` was already specialised by the
   compiler; the reshuffle absorbed the local gain. Reverted.
