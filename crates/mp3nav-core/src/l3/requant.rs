@@ -19,13 +19,14 @@ use crate::tables::sfb;
 const MAX_IS: u32 = 8206;
 
 /// |is| below this take their mantissa from `POW43`; the rest compute it.
-const TABLE_LEN: usize = 1024;
+const TABLE_LEN: usize = 256;
 
 /// 2^(r/4) in Q31 for r = 0..3, rounded to nearest (exact integer computation, PROVENANCE.md).
 const POW2_QUARTER: [u32; 4] = [2_147_483_648, 2_553_802_834, 3_037_000_500, 3_611_622_603];
 
-/// `mant43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 4 KiB. The compiler evaluates the
-/// initializer; the array is never built on a run-time stack.
+/// `mant43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 1 KiB at TABLE_LEN 256 (plan 5 size
+/// tradeoff, measured). The compiler evaluates the initializer; the array is never built on
+/// a run-time stack.
 static POW43: [u32; TABLE_LEN] = {
     let mut t = [0; TABLE_LEN];
     let mut n = 1;
@@ -36,8 +37,8 @@ static POW43: [u32; TABLE_LEN] = {
     t
 };
 
-/// `exp43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 1 KiB; `line` reads it instead of
-/// recomputing two squarings and a division of 3 per non-zero line (plan 5).
+/// `exp43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 256 B at TABLE_LEN 256; `line` reads
+/// it instead of recomputing two squarings and a division of 3 per non-zero line (plan 5).
 static EXP43: [u8; TABLE_LEN] = {
     let mut t = [0; TABLE_LEN];
     let mut n = 1;
