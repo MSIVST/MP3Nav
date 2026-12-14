@@ -185,6 +185,11 @@ fn position(sf: &Scalefactors, b: &Band) -> Option<(u8, u8)> {
 /// `mode_extension` bit 1 = MS, bit 0 = intensity. The band layout, intensity positions
 /// (scalefactors), illegal values and intensity_scale (LSF: `scalefac_compress` & 1) are the
 /// right channel's.
+///
+/// Not inlined (plan 5): inlined, its band-array locals inflate `frame_l3`'s frame, which is
+/// the base of every call chain in the decoder (T7 stack). Out of line it costs one call per
+/// granule.
+#[inline(never)]
 pub fn process(
     h: &Header,
     gc_right: &GranuleChannel,
