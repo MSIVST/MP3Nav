@@ -78,6 +78,13 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Full `memcpy` elimination bundle (448 B + wrappers): 21 call sites at
+  `-s` across `frame_l3`, `decode_channels`, `dct32` (the `[i32; 32]`
+  result assignment) and `long_subband`, several of them hot copies the
+  compiler inlines optimally at O3. Chunking only the reservoir appends
+  measured +248 B text with `memcpy` still linked (other callers remain).
+  Deferred to the T8 bundle decision, where the O3 speed cost of chunking
+  hot copies can be weighed against the ~536 B total saving.
 - Reservoir `copy_within` → checked byte loop (drops the 968 B
   `compiler_builtins` memmove from the size build): +840k instr (+0.37%,
   ~4–6 instr/byte over the ≤511 B/frame shift). Same poor rate as EXP43
