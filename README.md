@@ -75,12 +75,12 @@ Toolchain: rustc 1.98.0-nightly (f28ac764c, commit-date 2026-06-23, LLVM 22.1.7)
 |---|---|---|---|---|
 | T1 | RMS error vs FFmpeg float ≤ 0.31 LSB | 0.2896 worst (`m1_cbr192_joint_sweep`) | the 22 files of the host gate: Layer III `valid/` (12), `container/` (8), 2 music excerpts | pass |
 | T2 | Worst sample error ≤ 2 LSB | 0.68 (`m25_cbr32_11k_joint_sweep`) | same 22 | pass |
-| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 22.97 (`-s`: 32.54); Helix 11.9 | `music_128k_stereo.mp3` | pass |
-| T4 | ≤ 28.2, 320 kbit/s music | 27.78 (`-s`: 39.06); Helix 14.1 | `music_320k_stereo.mp3` | pass |
-| T5 | Worst single frame ≤ 33.8 M instr/s | 31.54 (`-s`: 45.66; `music_320k_stereo`); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.61 | same 22 | pass |
+| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 22.72 (`-s`: 32.53); Helix 11.9 | `music_128k_stereo.mp3` | pass |
+| T4 | ≤ 28.2, 320 kbit/s music | 27.23 (`-s`: 38.63); Helix 14.1 | `music_320k_stereo.mp3` | pass |
+| T5 | Worst single frame ≤ 33.8 M instr/s | 30.99 (`-s`: 44.82; `music_320k_stereo`); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.37 | same 22 | pass |
 | T6 | Decoder state ≤ 24,576 B | 22,344 (`mp3nav_frame_memsize()`; `Decoder` is 22,340, of which the Layer I/II `Side` is 320) | every run (137 per build) | pass |
-| T7 | Peak stack ≤ 2,048 B | O3 / `-s`, per run set, including the adapter's frames: 1,612 / 1,932 on each of the 22 Layer III gate files and the 2 check files; 756 / 1,164 on each of the 42 Layer I/II files; damaged files 1,872 / 1,932 (O3: set by data on which the IMDCT takes its i64 path, `huff_bigval_last_inplace_m1` and CVE files 00211 and 00212). Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
-| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | frame API build: 51,972 (text 35,312, rodata 16,660); plan 2: 51,740; plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames); `O3`: 83,148. Build with the stream API linked (`mp3nav_rs_s_stream`): 64,063 (text 47,392, rodata 16,671), +12,091 for the stream layer | `mp3nav_rs_s` link map | reported |
+| T7 | Peak stack ≤ 2,048 B | O3 / `-s` peaks over all 137 frame runs: 1,800 / 2,012, both set by damaged files on which the IMDCT takes its i64 path (`huff_bigval_last_inplace_m1`, CVE files 00211 and 00212); the 22 Layer III gate files: 1,564 / 1,940; the 42 Layer I/II files: ≤768 / ≤1,164. O3 is down from 1,872 at plan 4 (the `stereo::process` outline); `-s` is up from 1,932 — its allocation moved the other way under the plan 5 changes, leaving 36 B of interim headroom (watch item). Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
+| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | frame API build: 53,520 (text 35,836, rodata 17,684); plan 2: 51,740; plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames). Build with the stream API linked (`mp3nav_rs_s_stream`): 69,135 (text 51,440, rodata 17,695) | `mp3nav_rs_s` link map | reported |
 | §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length (stream API: + 1,024 per rejected header candidate) | worst 0.33 of its limit (`pristine_mad_layer_III_layer3_3043`, 688,355 instructions, 7,147 B); `-s` 0.43 (same file, 919,265). The free-format `ff_mdb_max_*` files (123,840 B skipped in one call) cost about 6 instr per byte; see the junk row | `malformed/`, `fuzz/`, `cve/` (29 files, the 4 Layer II files now decoded) | pass |
 | L1/L2 | T1/T2 against FFmpeg on the Layer I/II set (SPEC has no Layer I/II speed target) | RMS 0.2903 (`gen/l1_m25_11k_mono_128`), max 0.82 (`l2_m1_44k_stereo_192_loud`); both builds; host gate: no failing CRC and a checked CRC on every protected file, no dropped frame, and a decoded length less than one frame (384 samples per channel for Layer I, 1,152 for Layer II) from FFmpeg's; all 42 files decode exactly the reference length | 42: the 4 Layer II `valid/` fixtures, 29 generated streams (`gen_l12`), 9 libtwolame encodes | pass |
 | L1/L2 speed | Reported | worst file 38.68 M instr/s (`-s`: 48.16), worst frame 42.93 (`-s`: 52.65), both on `tl_44100_2ch_384k_dual` | same 42 | reported |
@@ -121,6 +121,14 @@ go (128 kbit/s music, `O3`, profiled after R32, before the final-review fixes ad
 synthesis 41% (9.5 M/s), hybrid filter bank 27% (6.2), Huffman and bit reading 13% (3.0),
 requantisation 10% (2.4), stereo 5% (1.1), memory copies 3% (0.7). The IMDCT keeps its i32 path on
 all 22 gate files; some damaged data takes the i64 path (2 of the 3 CVE files and 1 of the 3 `huff_bigval_*` files).
+
+Plan 5 (speed and size, in progress; `docs/superpowers/plans/2026-12-14-plan5-speed-size.md`):
+the full ARM gates pass on the plan 5 head (2026-12-14) with the numbers above — T3 22.97 →
+22.72 M/s (EXP43 table, zero-slot DCT guard, hybrid rotation entries), T7 O3 1,872 → 1,800 B
+(`stereo::process` outlined; `-s` 2,012 B, 36 B under the interim gate). The final gates
+(T3 11.9, T7 1,024, T8 40,960) remain open; the remaining profile mass is synthesis
+(41%), the IMDCT (19%) and Huffman (13%), needing algorithmic work rather than
+reformulation (several measured regressions are recorded in the plan doc).
 
 ## Stream API (plan 3)
 
