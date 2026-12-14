@@ -194,23 +194,32 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
     v[8] = L::rot(v[8].0, v[8].1, tw[2]);
     // Second DFT3 stage in place over `v` viewed as 18 reals (slot 2i = v[i].0, slot
     // 2i+1 = v[i].1; plan 5): each m1 iteration's writes (flat slots 2m and 17-2m for
-    // m = m1, m1+3, m1+6) stay clear of its own reads (already in the dft3 result), and
-    // the slots a later iteration still needs are saved in scalars across the writes:
-    // after m1 = 0, v[3].0 / v[5].1 / v[6].0 / v[8].1; after m1 = 1, v[7].0 / v[7].1.
-    // This drops the separate [L; 18] output array from `long_subband`'s frame.
-    // The loop body is shared (plan 5): the unrolled form cost 2.3 KiB of size-build text
-    // for the same O3 speed (O3 unrolls it anyway).
+    // m = m1, m1+3, m1+6) overwrite slots whose inputs are already in registers (the
+    // dft3 result) or saved in scalars for the later iterations that still need them:
+    // v[3].0 / v[5].1 / v[6].0 / v[8].1 are saved before m1 = 0's writes and fed into
+    // m1 = 1's and m1 = 2's dft3 inputs directly (not restored into `v`: those slots
+    // hold m1 = 0's outputs by then); v[7].0 / v[7].1 likewise across m1 = 1. This drops
+    // the separate [L; 18] output array from `long_subband`'s frame. The loop body is
+    // shared: the unrolled form cost 2.3 KiB of size-build text for the same O3 speed.
+    let (mut s30, mut s51, mut s60, mut s81, mut s70, mut s71) =
+        (L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO);
     for m1 in 0..3 {
-        let (s30, s51, s60, s81, s70, s71) = match m1 {
-            0 => (v[3].0, v[5].1, v[6].0, v[8].1, L::ZERO, L::ZERO),
-            1 => (L::ZERO, L::ZERO, L::ZERO, L::ZERO, v[7].0, v[7].1),
-            _ => (L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO),
+        let (a0, a1, a2) = match m1 {
+            0 => {
+                s30 = v[3].0;
+                s51 = v[5].1;
+                s60 = v[6].0;
+                s81 = v[8].1;
+                (v[0], v[1], v[2])
+            }
+            1 => {
+                s70 = v[7].0;
+                s71 = v[7].1;
+                ((s30, v[3].1), v[4], (v[5].0, s51))
+            }
+            _ => ((s60, v[6].1), (s70, s71), (v[8].0, s81)),
         };
-        let at = |i: usize| v.get(i).copied().unwrap_or((L::ZERO, L::ZERO));
-        for (m2, (re, im)) in dft3(at(3 * m1), at(3 * m1 + 1), at(3 * m1 + 2))
-            .into_iter()
-            .enumerate()
-        {
+        for (m2, (re, im)) in dft3(a0, a1, a2).into_iter().enumerate() {
             let m = m1 + 3 * m2;
             let (zr, zi) = L::rot(re, im, L::ROTS[POST18 + m]);
             // `get_mut` keeps this free of panic paths at every optimisation level (the
@@ -221,19 +230,6 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
             if let Some(slot) = v.get_mut(8 - m) {
                 slot.1 = -zi;
             }
-        }
-        match m1 {
-            0 => {
-                v[3].0 = s30;
-                v[5].1 = s51;
-                v[6].0 = s60;
-                v[8].1 = s81;
-            }
-            1 => {
-                v[7].0 = s70;
-                v[7].1 = s71;
-            }
-            _ => {}
         }
     }
     let mut y = [L::ZERO; 18];
