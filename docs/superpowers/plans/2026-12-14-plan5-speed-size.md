@@ -73,6 +73,15 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Outlining `dct4_18` (`#[inline(never)]`): measured stack peak on the
+  damaged subset **rises** in both builds (−s 2,012 → 2,172 B, O3 1,800 →
+  2,052 B, both over the 2,048 B interim gate) — caller frames grow and both
+  frames stay live across the call. Same failure as outlining `hybrid()`
+  (2,032 B). Only `stereo::process` outlining helped (disjoint locals).
+  `long_subband<i64>` at `-s` is 832 B (vs 648 B at O3) and `dct32` 712 B
+  (vs 280 B): the `-s` peak chain is frame-bound in the IMDCT locals
+  themselves, so T7 needs data-structure change (e.g. in-place IMDCT
+  buffers), not call splits.
 - Eliminating `WIN62`/`ROT62` (1,552 B) by widening `WIN31`/`ROT31` ×2^31:
   not exact — the Q62 values are independently rounded and differ from the
   widened Q31 values by up to 2^30 Q62 ulps (96 of 144 WIN entries). Using
