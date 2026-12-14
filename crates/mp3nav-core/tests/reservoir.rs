@@ -1,4 +1,4 @@
-use mp3nav_core::l3::reservoir::{Reservoir, RESERVOIR_BYTES};
+use mp3nav_core::l3::reservoir::{RESERVOIR_BYTES, Reservoir};
 
 fn fresh() -> Reservoir {
     Reservoir::default()

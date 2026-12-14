@@ -19,7 +19,11 @@ fn boxed() -> Box<Decoder> {
 }
 
 fn samples_per_channel(h: &Header) -> usize {
-    if h.version == Version::Mpeg1 { 1152 } else { 576 }
+    if h.version == Version::Mpeg1 {
+        1152
+    } else {
+        576
+    }
 }
 
 /// Frames whose main_data_begin reaches further back than the main data held since `from`
@@ -128,13 +132,19 @@ fn check_recovery(name: &str, data: &[u8], dec: &mut Decoder, from: usize) -> us
         match d.result {
             Err(e) => {
                 assert_eq!(e, DecodeError::Bad, "{name} frame {i}");
-                assert!(starved.contains(&i), "{name} frame {i}: Bad but not starved");
+                assert!(
+                    starved.contains(&i),
+                    "{name} frame {i}: Bad but not starved"
+                );
             }
             Ok((n, info)) => {
                 assert!(!starved.contains(&i), "{name} frame {i}: starved but Ok");
                 if granules >= 2 {
                     let got = &pcm[..n * info.channels as usize];
-                    assert!(got == &clean[i][..], "{name} frame {i}: PCM differs from clean");
+                    assert!(
+                        got == &clean[i][..],
+                        "{name} frame {i}: PCM differs from clean"
+                    );
                 }
                 granules += n / 576;
             }
@@ -176,10 +186,15 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
         Damage::SyncByte => data[at] = 0,
         Damage::ShorterFrame => {
             data[at + 2] -= 0x10;
-            let short = parse_header(data[at..at + 4].try_into().unwrap()).unwrap().frame_len;
+            let short = parse_header(data[at..at + 4].try_into().unwrap())
+                .unwrap()
+                .frame_len;
             assert!(short < h.frame_len, "{name} frame {k}");
             // A gap of zero bytes keeps the reservoir (SPEC 7), so the rest must not be all zero.
-            assert!(data[at + short..at + h.frame_len].iter().any(|&b| b != 0), "{name} frame {k}");
+            assert!(
+                data[at + short..at + h.frame_len].iter().any(|&b| b != 0),
+                "{name} frame {k}"
+            );
         }
     }
     let mut dec = boxed();
@@ -199,13 +214,18 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
         if found == at {
             assert_ne!(damage, Damage::SyncByte, "{name}");
             let r = d.result;
-            assert!(matches!(r, Ok(_) | Err(DecodeError::Bad)), "{name} {damage:?}: damaged {r:?}");
+            assert!(
+                matches!(r, Ok(_) | Err(DecodeError::Bad)),
+                "{name} {damage:?}: damaged {r:?}"
+            );
             continue;
         }
         let j = offs.iter().position(|&(o, _)| o == found);
-        let j = j.unwrap_or_else(|| panic!("{name} {damage:?}: a frame at {found}, not a clean one"));
+        let j =
+            j.unwrap_or_else(|| panic!("{name} {damage:?}: a frame at {found}, not a clean one"));
         let (j0, starved) = model.get_or_insert_with(|| (j, starved_from(clean, &offs, j)));
-        let what = format!("{name} {damage:?} at frame {k}: frame {j} (first after the damage {j0})");
+        let what =
+            format!("{name} {damage:?} at frame {k}: frame {j} (first after the damage {j0})");
         match d.result {
             Err(e) => {
                 assert_eq!(e, DecodeError::Bad, "{what}");
@@ -213,7 +233,10 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
                 bad += 1;
             }
             Ok((n, info)) => {
-                assert!(!starved.contains(&j), "{what}: starved but Ok (misaligned main data)");
+                assert!(
+                    !starved.contains(&j),
+                    "{what}: starved but Ok (misaligned main data)"
+                );
                 if granules >= 2 {
                     let got = &pcm[..n * info.channels as usize];
                     assert!(got == &want[j][..], "{what}: PCM differs from clean");
@@ -225,7 +248,10 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
     }
     // The damage must matter (some frames after it reference the lost main data), and the
     // stream must recover.
-    assert!(bad > 0 && ok >= 10, "{name} {damage:?} at frame {k}: {bad} Bad, {ok} exact");
+    assert!(
+        bad > 0 && ok >= 10,
+        "{name} {damage:?} at frame {k}: {bad} Bad, {ok} exact"
+    );
     bad
 }
 
@@ -235,7 +261,12 @@ fn check_damage(name: &str, clean: &[u8], k: usize, damage: Damage) -> usize {
 /// recovery (ledger R31, R35).
 #[test]
 fn damaged_header_drops_the_reservoir() {
-    let damages = [Damage::LayerII, Damage::LayerI, Damage::SyncByte, Damage::ShorterFrame];
+    let damages = [
+        Damage::LayerII,
+        Damage::LayerI,
+        Damage::SyncByte,
+        Damage::ShorterFrame,
+    ];
     for name in ["m1_vbr2_joint_noise.mp3", "m1_vbr5_mono_clicks.mp3", TONE] {
         let clean = fixture(name);
         let offs = frame_offsets(&clean);
@@ -273,15 +304,28 @@ fn truncated_call_over_junk_drops_the_reservoir() {
                 dec.decode_frame(&clean[o..], &mut pcm);
             }
             let d = dec.decode_frame(junk, &mut pcm);
-            assert_eq!((d.used, d.result), (used, Err(DecodeError::Truncated)), "fill {fill:#x}");
+            assert_eq!(
+                (d.used, d.result),
+                (used, Err(DecodeError::Truncated)),
+                "fill {fill:#x}"
+            );
             if fill != 0 {
                 let bad = check_recovery(TONE, &clean, &mut dec, k);
-                assert!(bad > 0, "fill {fill:#x}, used {used}: the reservoir was kept");
+                assert!(
+                    bad > 0,
+                    "fill {fill:#x}, used {used}: the reservoir was kept"
+                );
             } else {
                 // Zero bytes: the reservoir and the filter state carry on, every frame is exact.
                 for (i, &(o, _)) in offs.iter().enumerate().skip(k) {
-                    let (n, _) = dec.decode_frame(&clean[o..], &mut pcm).result.expect("zero gap");
-                    assert!(pcm[..2 * n] == want[i][..], "zero gap, used {used}: frame {i}");
+                    let (n, _) = dec
+                        .decode_frame(&clean[o..], &mut pcm)
+                        .result
+                        .expect("zero gap");
+                    assert!(
+                        pcm[..2 * n] == want[i][..],
+                        "zero gap, used {used}: frame {i}"
+                    );
                 }
             }
         }
@@ -300,7 +344,9 @@ fn starts_mid_stream_recovers() {
         let mut dec = boxed();
         let mut pcm = [0i16; 2 * 1152];
         for &(at, _) in &offs[..10] {
-            dec.decode_frame(&data[at..], &mut pcm).result.expect("clean frame");
+            dec.decode_frame(&data[at..], &mut pcm)
+                .result
+                .expect("clean frame");
         }
         dec.reset();
         let bad_reset = check_recovery(&name, &data, &mut dec, 10);
@@ -355,11 +401,16 @@ fn intensity_top_band_end_to_end() {
     assert_eq!(names.len(), 11, "{names:?}");
     assert_eq!(manifest.matches("\"r_over_l_energy\"").count(), names.len());
     for name in &names {
-        let at = manifest.find(&format!("\"{name}\": {{")).unwrap_or_else(|| panic!("{name}"));
+        let at = manifest
+            .find(&format!("\"{name}\": {{"))
+            .unwrap_or_else(|| panic!("{name}"));
         let obj = &manifest[at..at + manifest[at..].find('}').unwrap()];
         let run = decode_run(&mut boxed(), &read(dir.join(format!("{name}.mp3"))));
         let frames: usize = manifest_field(obj, "frames").parse().unwrap();
-        let ok = run.frames.iter().filter(|(_, r)| r.as_ref().is_ok_and(|(_, i)| i.channels == 2));
+        let ok = run
+            .frames
+            .iter()
+            .filter(|(_, r)| r.as_ref().is_ok_and(|(_, i)| i.channels == 2));
         assert_eq!((ok.count(), run.frames.len()), (frames, frames), "{name}");
         // First line of the top band: long band 21, short band 12 (ISO/IEC 11172-3 Table B.8,
         // 13818-3 Table B.2); for a mixed block the short one. Line l of 576 (192 per window)
@@ -372,8 +423,11 @@ fn intensity_top_band_end_to_end() {
             ("\"lsf 22.05 kHz\"", true) => 174,
             (other, _) => panic!("{name}: {other}"),
         };
-        let (l, r): (Vec<f64>, Vec<f64>) =
-            run.pcm.chunks(2).map(|s| (s[0] as f64, s[1] as f64)).unzip();
+        let (l, r): (Vec<f64>, Vec<f64>) = run
+            .pcm
+            .chunks(2)
+            .map(|s| (s[0] as f64, s[1] as f64))
+            .unzip();
         let k0 = (line * l.len()).div_ceil(if short { 384 } else { 1152 });
         let (el, er) = (bins_energy(&l, k0), bins_energy(&r, k0));
         let range = manifest_field(obj, "r_over_l_energy");
@@ -382,9 +436,19 @@ fn intensity_top_band_end_to_end() {
         // The left channel carries the top band's signal (Parseval: the one-sided bins hold
         // half of N times the energy).
         let share = 2.0 * el / (l.len() as f64 * l.iter().map(|v| v * v).sum::<f64>());
-        println!("{name}: top band R/L {:.5} in [{lo}, {hi}], {share:.3} of L's energy", er / el);
-        assert!(share > 0.5, "{name}: the top band holds {share:.3} of the left channel");
-        assert!((lo..=hi).contains(&(er / el)), "{name}: R/L {} not in [{lo}, {hi}]", er / el);
+        println!(
+            "{name}: top band R/L {:.5} in [{lo}, {hi}], {share:.3} of L's energy",
+            er / el
+        );
+        assert!(
+            share > 0.5,
+            "{name}: the top band holds {share:.3} of the left channel"
+        );
+        assert!(
+            (lo..=hi).contains(&(er / el)),
+            "{name}: R/L {} not in [{lo}, {hi}]",
+            er / el
+        );
     }
 }
 
@@ -402,7 +466,10 @@ fn crc_failure_is_reported_not_dropped() {
     let mut dec = boxed();
     let mut pcm = [0i16; 2 * 1152];
     for (i, &(at, _)) in offs.iter().enumerate() {
-        let (n, info) = dec.decode_frame(&data[at..], &mut pcm).result.expect("decoded");
+        let (n, info) = dec
+            .decode_frame(&data[at..], &mut pcm)
+            .result
+            .expect("decoded");
         assert_eq!(info.crc_ok, Some(i != 5), "frame {i}");
         assert!(pcm[..2 * n] == want[i][..], "frame {i}");
     }
@@ -422,14 +489,19 @@ fn stereo_after_mono_starts_channel_1_clean() {
     let mut pcm = [0i16; 2 * 1152];
     let mut a = boxed();
     for &(o, _) in &s_offs[..20] {
-        a.decode_frame(&stereo[o..], &mut pcm).result.expect("stereo frame");
+        a.decode_frame(&stereo[o..], &mut pcm)
+            .result
+            .expect("stereo frame");
     }
     let mut b = boxed();
     let mut run = |dec: &mut Decoder| {
         let mut out = Vec::new();
         for (data, offs) in [(&mono, &m_offs[..4]), (&stereo, &s_offs[..8])] {
             for &(o, _) in offs {
-                let (n, info) = dec.decode_frame(&data[o..], &mut pcm).result.expect("frame");
+                let (n, info) = dec
+                    .decode_frame(&data[o..], &mut pcm)
+                    .result
+                    .expect("frame");
                 out.push(pcm[..n * info.channels as usize].to_vec());
             }
         }
@@ -437,7 +509,10 @@ fn stereo_after_mono_starts_channel_1_clean() {
     };
     let (pa, pb) = (run(&mut a), run(&mut b));
     for (i, (x, y)) in pa.iter().zip(&pb).enumerate().skip(1) {
-        assert!(x == y, "frame {i} after the switch to mono: PCM differs from a fresh decoder's");
+        assert!(
+            x == y,
+            "frame {i} after the switch to mono: PCM differs from a fresh decoder's"
+        );
     }
 }
 
@@ -479,14 +554,25 @@ fn layer2_fixtures_decode() {
         ("l2_m1_64_48k_mono_noise.mp3", 63, 72_576, 1, 48_000),
         ("l2_m2_64_22k_stereo_sweep.mp3", 29, 33_408, 2, 22_050),
     ];
-    let names: Vec<_> = layer2_valid().iter().map(|p| p.file_name().unwrap().to_owned()).collect();
-    assert_eq!(names, want.map(|w| w.0).to_vec(), "the Layer II valid fixtures");
+    let names: Vec<_> = layer2_valid()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        want.map(|w| w.0).to_vec(),
+        "the Layer II valid fixtures"
+    );
     for (name, frames, samples, channels, rate) in want {
         let run = decode_run(&mut boxed(), &fixture(name));
         assert_eq!(run.frames.len(), frames, "{name}");
         for (pos, r) in &run.frames {
             let (n, info) = r.unwrap_or_else(|e| panic!("{name} at {pos}: {e:?}"));
-            assert_eq!((n, info.channels, info.sample_rate), (1152, channels, rate), "{name}");
+            assert_eq!(
+                (n, info.channels, info.sample_rate),
+                (1152, channels, rate),
+                "{name}"
+            );
             assert_eq!((info.layer, info.crc_ok), (2, None), "{name} at {pos}");
         }
         assert_eq!(run.pcm.len(), samples * channels as usize, "{name}");
@@ -536,21 +622,37 @@ fn mpeg25_equals_mpeg2() {
             let mut b = f.bytes.clone();
             b[1] &= !0x18;
             let h = header_of(&b);
-            assert_eq!((h.version, h.sample_rate), (Version::Mpeg25, 8000), "{layer:?}");
+            assert_eq!(
+                (h.version, h.sample_rate),
+                (Version::Mpeg25, 8000),
+                "{layer:?}"
+            );
             assert!(h.frame_len > b.len(), "{layer:?}");
             b.resize(h.frame_len, 0);
             m25.extend_from_slice(&b);
         }
-        let (a, b) = (decode_run(&mut boxed(), &stream(&frames)), decode_run(&mut boxed(), &m25));
+        let (a, b) = (
+            decode_run(&mut boxed(), &stream(&frames)),
+            decode_run(&mut boxed(), &m25),
+        );
         assert_eq!((a.frames.len(), b.frames.len()), (12, 12), "{layer:?}");
         for (i, ((_, x), (_, y))) in a.frames.iter().zip(&b.frames).enumerate() {
             let ((nx, ix), (ny, iy)) = (x.unwrap(), y.unwrap());
             assert_eq!(nx, ny, "{layer:?} frame {i}");
-            assert_eq!((ix.version, ix.sample_rate, ix.crc_ok), (1, 16_000, Some(true)));
-            assert_eq!((iy.version, iy.sample_rate, iy.crc_ok), (2, 8000, Some(true)));
+            assert_eq!(
+                (ix.version, ix.sample_rate, ix.crc_ok),
+                (1, 16_000, Some(true))
+            );
+            assert_eq!(
+                (iy.version, iy.sample_rate, iy.crc_ok),
+                (2, 8000, Some(true))
+            );
         }
         assert!(a.pcm.iter().any(|&s| s != 0), "{layer:?}: silent");
-        assert!(a.pcm == b.pcm, "{layer:?}: MPEG-2.5 PCM differs from MPEG-2");
+        assert!(
+            a.pcm == b.pcm,
+            "{layer:?}: MPEG-2.5 PCM differs from MPEG-2"
+        );
     }
 }
 
@@ -583,12 +685,27 @@ fn layer12_bad_frame_leaves_state() {
         bytes.remove(7);
         let without = decode_run(&mut boxed(), &bytes.concat());
         assert_eq!(damaged.frames.len(), 12, "{layer:?}");
-        assert_eq!(damaged.frames[8].0 - damaged.frames[7].0, h.frame_len, "{layer:?}: used");
-        assert!(without.frames.iter().all(|f| f.1.is_ok()), "{layer:?}: {:?}", without.frames);
+        assert_eq!(
+            damaged.frames[8].0 - damaged.frames[7].0,
+            h.frame_len,
+            "{layer:?}: used"
+        );
+        assert!(
+            without.frames.iter().all(|f| f.1.is_ok()),
+            "{layer:?}: {:?}",
+            without.frames
+        );
         let mut results: Vec<_> = damaged.frames.iter().map(|f| f.1).collect();
         assert_eq!(results.remove(7), Err(DecodeError::Bad), "{layer:?}");
-        assert_eq!(results, without.frames.iter().map(|f| f.1).collect::<Vec<_>>(), "{layer:?}");
-        assert!(damaged.pcm == without.pcm, "{layer:?}: the Bad frame changed the filter state");
+        assert_eq!(
+            results,
+            without.frames.iter().map(|f| f.1).collect::<Vec<_>>(),
+            "{layer:?}"
+        );
+        assert!(
+            damaged.pcm == without.pcm,
+            "{layer:?}: the Bad frame changed the filter state"
+        );
     }
 }
 
@@ -600,10 +717,19 @@ fn layer12_small_buffer() {
     let mut dec = boxed();
     let mut pcm = vec![0i16; 2 * 384];
     let d = dec.decode_frame(&data, &mut pcm[..2 * 384 - 1]);
-    assert_eq!((d.used, d.result.map(|r| r.0)), (h.frame_len, Err(DecodeError::SmallBuffer)));
-    let (n, _) = dec.decode_frame(&data, &mut pcm).result.expect("full buffer");
+    assert_eq!(
+        (d.used, d.result.map(|r| r.0)),
+        (h.frame_len, Err(DecodeError::SmallBuffer))
+    );
+    let (n, _) = dec
+        .decode_frame(&data, &mut pcm)
+        .result
+        .expect("full buffer");
     let mut fresh = vec![0i16; 2 * 384];
-    boxed().decode_frame(&data, &mut fresh).result.expect("fresh decoder");
+    boxed()
+        .decode_frame(&data, &mut fresh)
+        .result
+        .expect("fresh decoder");
     assert_eq!(n, 384);
     assert!(pcm.iter().any(|&s| s != 0));
     assert!(pcm == fresh, "SmallBuffer changed the filter state");
@@ -617,7 +743,11 @@ fn layer12_truncated_last_frame() {
     for (name, data) in [("generated Layer I", generated), (l2, fixture(l2))] {
         let offs = frame_offsets(&data);
         let (last, h) = *offs.last().unwrap();
-        assert_eq!(last + h.frame_len, data.len(), "{name}: the last frame ends the file");
+        assert_eq!(
+            last + h.frame_len,
+            data.len(),
+            "{name}: the last frame ends the file"
+        );
         let cut = &data[..data.len() - 1];
         let mut dec = boxed();
         let mut pcm = [0i16; 2 * 1152];
@@ -625,7 +755,11 @@ fn layer12_truncated_last_frame() {
         loop {
             let d = dec.decode_frame(&cut[pos..], &mut pcm);
             if d.result == Err(DecodeError::Truncated) {
-                assert_eq!(pos + d.used, last, "{name}: used = the bytes before the last frame");
+                assert_eq!(
+                    pos + d.used,
+                    last,
+                    "{name}: used = the bytes before the last frame"
+                );
                 break;
             }
             assert!(d.result.is_ok(), "{name} at {pos}: {:?}", d.result);
@@ -647,16 +781,33 @@ fn layer12_stereo_after_mono_starts_channel_1_clean() {
     let mut pcm = [0i16; 2 * 1152];
     let mut a = boxed();
     for f in before.iter().chain(&mono) {
-        a.decode_frame(&f.bytes, &mut pcm).result.expect("frame before the switch");
+        a.decode_frame(&f.bytes, &mut pcm)
+            .result
+            .expect("frame before the switch");
     }
     let mut b = boxed();
     let mut fresh = [0i16; 2 * 1152];
     for (i, f) in stereo.iter().enumerate() {
-        let (n, _) = a.decode_frame(&f.bytes, &mut pcm).result.expect("stereo frame");
-        b.decode_frame(&f.bytes, &mut fresh).result.expect("stereo frame");
-        let right = |p: &[i16]| p[..2 * n].iter().skip(1).step_by(2).copied().collect::<Vec<_>>();
+        let (n, _) = a
+            .decode_frame(&f.bytes, &mut pcm)
+            .result
+            .expect("stereo frame");
+        b.decode_frame(&f.bytes, &mut fresh)
+            .result
+            .expect("stereo frame");
+        let right = |p: &[i16]| {
+            p[..2 * n]
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .copied()
+                .collect::<Vec<_>>()
+        };
         assert!(right(&fresh).iter().any(|&s| s != 0));
-        assert!(right(&pcm) == right(&fresh), "stereo frame {i}: channel 1 not from silence");
+        assert!(
+            right(&pcm) == right(&fresh),
+            "stereo frame {i}: channel 1 not from silence"
+        );
     }
 }
 
@@ -673,20 +824,36 @@ fn layer_switch_resets_layer3_state() {
     let (mut pa, mut pb) = ([0i16; 2 * 1152], [0i16; 2 * 1152]);
     let mut a = boxed();
     for &(o, _) in &offs[..21] {
-        a.decode_frame(&data[o..], &mut pa).result.expect("clean frame");
+        a.decode_frame(&data[o..], &mut pa)
+            .result
+            .expect("clean frame");
     }
     let mut b = boxed();
     for dec in [&mut a, &mut b] {
-        let (n, info) = dec.decode_frame(l2, &mut pa).result.expect("Layer II frame");
+        let (n, info) = dec
+            .decode_frame(l2, &mut pa)
+            .result
+            .expect("Layer II frame");
         assert_eq!((n, info.layer), (1152, 2));
     }
     for (i, &(o, _)) in offs.iter().enumerate().skip(21) {
-        let (da, db) = (a.decode_frame(&data[o..], &mut pa), b.decode_frame(&data[o..], &mut pb));
+        let (da, db) = (
+            a.decode_frame(&data[o..], &mut pa),
+            b.decode_frame(&data[o..], &mut pb),
+        );
         assert_eq!(da, db, "frame {i}");
-        assert_eq!(da.result.is_err(), starved.contains(&i), "frame {i}: {:?}", da.result);
+        assert_eq!(
+            da.result.is_err(),
+            starved.contains(&i),
+            "frame {i}: {:?}",
+            da.result
+        );
         if let Ok((n, info)) = da.result {
             let k = n * info.channels as usize;
-            assert!(pa[..k] == pb[..k], "frame {i}: PCM differs from the fresh decoder's");
+            assert!(
+                pa[..k] == pb[..k],
+                "frame {i}: PCM differs from the fresh decoder's"
+            );
         }
     }
     println!("starved from frame 21: {starved:?}");
@@ -703,7 +870,11 @@ fn small_buffer() {
         assert_eq!(d.result, Err(DecodeError::SmallBuffer), "{name}");
         assert_eq!(d.used, offs[0].0 + offs[0].1.frame_len, "{name}");
         let d = dec.decode_frame(&data[d.used..], &mut pcm);
-        assert_eq!(d.result.map(|(n, i)| n * i.channels as usize), Ok(need), "{name}");
+        assert_eq!(
+            d.result.map(|(n, i)| n * i.channels as usize),
+            Ok(need),
+            "{name}"
+        );
     }
 }
 

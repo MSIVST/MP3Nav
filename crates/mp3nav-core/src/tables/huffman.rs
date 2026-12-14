@@ -1447,7 +1447,10 @@ pub fn codes(table: u8) -> &'static [(u32, u8, u8, u8)] {
     }
 }
 
-static LINBITS: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13];
+static LINBITS: [u8; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11,
+    13,
+];
 
 /// Linbits of big_values table `table` (0 for tables 0-15 and values above 31).
 pub fn linbits(table: u8) -> u8 {

@@ -1,8 +1,8 @@
 //! Layer III decoding stages.
-pub mod sideinfo;
+pub mod huffman;
+pub mod hybrid;
+pub mod requant;
 pub mod reservoir;
 pub mod scalefactors;
-pub mod huffman;
-pub mod requant;
+pub mod sideinfo;
 pub mod stereo;
-pub mod hybrid;

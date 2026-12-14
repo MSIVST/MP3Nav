@@ -46,7 +46,12 @@ fn gc_for(block: Block) -> GranuleChannel {
         Block::Short => (true, 2, false),
         Block::Mixed => (true, 2, true),
     };
-    GranuleChannel { window_switching, block_type, mixed_block, ..Default::default() }
+    GranuleChannel {
+        window_switching,
+        block_type,
+        mixed_block,
+        ..Default::default()
+    }
 }
 
 /// Deterministic xorshift.
@@ -71,7 +76,9 @@ impl Rng {
 
 /// `pretab` of long sfb 0-20 as SPEC 4.2 and ISO/IEC 11172-3 Annex B list it; band 21 has none.
 /// The model uses this literal row, not the crate's table.
-const SPEC_PRETAB: [u8; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+const SPEC_PRETAB: [u8; 22] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
+];
 
 /// The f64 model of SPEC 4.2 without the |is|^(4/3) factor: the gain of every line, walking the
 /// band layout of `block`. Long: 2^((global_gain - 210)/4) * 2^(-m (scalefac_l + preflag pretab));
@@ -82,7 +89,11 @@ fn gains(h: &Header, gc: &GranuleChannel, sf: &Scalefactors, block: Block) -> Ve
     let m = if gc.scalefac_scale { 1.0 } else { 0.5 };
     let g = gc.global_gain as f64 - 210.0;
     let long = |b: usize| {
-        let pre = if sf.preflag { SPEC_PRETAB[b] as f64 } else { 0.0 };
+        let pre = if sf.preflag {
+            SPEC_PRETAB[b] as f64
+        } else {
+            0.0
+        };
         (g / 4.0).exp2() * (-m * (sf.l[b] as f64 + pre)).exp2()
     };
     let short = |b: usize, w: usize| {
@@ -118,7 +129,10 @@ fn gains(h: &Header, gc: &GranuleChannel, sf: &Scalefactors, block: Block) -> Ve
             }
         }
     }
-    assert!(out.iter().all(|v| !v.is_nan()), "{block:?}: a line is in no band");
+    assert!(
+        out.iter().all(|v| !v.is_nan()),
+        "{block:?}: a line is in no band"
+    );
     out
 }
 
@@ -167,8 +181,13 @@ fn matches_f64_model() {
         gc.scalefac_scale = rng.bit();
         gc.subblock_gain = [0; 3].map(|_| rng.range(0, 7) as u8);
         let mut sf = Scalefactors::default();
-        sf.l.iter_mut().take(21).for_each(|v| *v = rng.range(0, 15) as u8);
-        sf.s.iter_mut().take(12).flatten().for_each(|v| *v = rng.range(0, 15) as u8);
+        sf.l.iter_mut()
+            .take(21)
+            .for_each(|v| *v = rng.range(0, 15) as u8);
+        sf.s.iter_mut()
+            .take(12)
+            .flatten()
+            .for_each(|v| *v = rng.range(0, 15) as u8);
         sf.preflag = rng.bit();
         gc.preflag = sf.preflag && !h.is_lsf();
 
@@ -182,14 +201,21 @@ fn matches_f64_model() {
             };
             is[rng.below(576) as usize] = if rng.bit() { -n } else { n };
         }
-        let end = if rng.below(4) == 0 { rng.below(577) as usize } else { 576 };
+        let end = if rng.below(4) == 0 {
+            rng.below(577) as usize
+        } else {
+            576
+        };
         let mut xr = [0x5A5A_5A5A; 576];
         requantize(&is, end, &gc, &sf, &h, &mut xr);
 
         let g = gains(&h, &gc, &sf, block);
         for i in 0..576 {
             let what = || {
-                format!("case {case} {block:?} {} Hz {gc:?} line {i} is {}", h.sample_rate, is[i])
+                format!(
+                    "case {case} {block:?} {} Hz {gc:?} line {i} is {}",
+                    h.sample_rate, is[i]
+                )
             };
             if i >= end {
                 assert_eq!(xr[i], 0, "{}: past end {end}", what());
@@ -223,7 +249,12 @@ fn exact_small_values() {
             let mut xr = [0; 576];
             requantize(&is, 576, &gc, &sf, &h, &mut xr);
             for i in 0..576 {
-                assert_eq!(xr[i], is[i] << 26, "{block:?} {} Hz line {i}", h.sample_rate);
+                assert_eq!(
+                    xr[i],
+                    is[i] << 26,
+                    "{block:?} {} Hz line {i}",
+                    h.sample_rate
+                );
             }
             // Perfect cubes are exact too, in the table range and above it:
             // n^(4/3) * 2^((global_gain - 210)/4) = 1 for (n, global_gain) below.
@@ -265,7 +296,11 @@ fn requant_saturates() {
             sf.s = [[15; 3]; 13];
             sf.preflag = true;
             requantize(&is, 576, &gc, &sf, &h, &mut xr);
-            assert!(xr.iter().all(|&x| x == 0), "{block:?} {} Hz: {xr:?}", h.sample_rate);
+            assert!(
+                xr.iter().all(|&x| x == 0),
+                "{block:?} {} Hz: {xr:?}",
+                h.sample_rate
+            );
         }
     }
 
@@ -329,7 +364,11 @@ fn mixed_layout() {
         assert_eq!(st[0], 0, "{rate}");
         assert!(st.windows(2).all(|w| w[0] <= w[1]), "{rate}: {st:?}");
         assert_eq!(*st.last().unwrap(), 576, "{rate}");
-        assert_eq!(sfb::mixed_long_subbands(&h), if rate == 8_000 { 4 } else { 2 }, "{rate}");
+        assert_eq!(
+            sfb::mixed_long_subbands(&h),
+            if rate == 8_000 { 4 } else { 2 },
+            "{rate}"
+        );
         // R12b at every rate: long bands 0..n_long, then short sfb 3..12 by window, as in the
         // pure short layout from short band 3 on; 576 after the last band.
         let (long, short) = (sfb::long(&h), sfb::short(&h));
@@ -359,11 +398,31 @@ const MIXED_REGION1: [usize; 9] = [36, 36, 36, 48, 48, 48, 48, 48, 96];
 fn mixed_split_all_rates() {
     for (k, h) in headers().enumerate() {
         let (rate, n_long, split) = (h.sample_rate, sfb::mixed_long_bands(&h), MIXED_SPLIT[k]);
-        assert_eq!(sfb::long(&h)[n_long] as usize, split, "{rate}: long band {n_long}");
-        assert_eq!(3 * sfb::short(&h)[3] as usize, split, "{rate}: 3 x short band 3");
-        assert_eq!(18 * sfb::mixed_long_subbands(&h), split, "{rate}: long subbands");
-        assert_eq!(sfb::mixed(&h)[n_long] as usize, split, "{rate}: mixed layout");
-        assert_eq!(sfb::mixed_region1(&h), MIXED_REGION1[k], "{rate}: Huffman region1");
+        assert_eq!(
+            sfb::long(&h)[n_long] as usize,
+            split,
+            "{rate}: long band {n_long}"
+        );
+        assert_eq!(
+            3 * sfb::short(&h)[3] as usize,
+            split,
+            "{rate}: 3 x short band 3"
+        );
+        assert_eq!(
+            18 * sfb::mixed_long_subbands(&h),
+            split,
+            "{rate}: long subbands"
+        );
+        assert_eq!(
+            sfb::mixed(&h)[n_long] as usize,
+            split,
+            "{rate}: mixed layout"
+        );
+        assert_eq!(
+            sfb::mixed_region1(&h),
+            MIXED_REGION1[k],
+            "{rate}: Huffman region1"
+        );
     }
 }
 
@@ -401,7 +460,11 @@ fn mixed_8k_by_hand() {
     // The layout: these 36 bands, then only empty padding (no short sfb 13).
     let st = sfb::mixed(&h);
     for (b, &(lo, hi, slot)) in MIXED_8K.iter().enumerate() {
-        assert_eq!((st[b] as usize, st[b + 1] as usize), (lo, hi), "band {b} ({slot:?})");
+        assert_eq!(
+            (st[b] as usize, st[b + 1] as usize),
+            (lo, hi),
+            "band {b} ({slot:?})"
+        );
     }
     assert!(st[MIXED_8K.len()..].iter().all(|&s| s == 576), "{st:?}");
 
@@ -422,7 +485,11 @@ fn mixed_8k_by_hand() {
         }
         requantize(&is, 576, &gc, &sf, &h, &mut xr);
         for (i, &x) in xr.iter().enumerate() {
-            let want = if (lo..hi).contains(&i) { 1 << 25 } else { 1 << 26 };
+            let want = if (lo..hi).contains(&i) {
+                1 << 25
+            } else {
+                1 << 26
+            };
             assert_eq!(x, want, "{slot:?} (lines {lo}..{hi}): line {i}");
         }
     }
@@ -431,7 +498,11 @@ fn mixed_8k_by_hand() {
         gc.subblock_gain[win] = 1;
         requantize(&is, 576, &gc, &Scalefactors::default(), &h, &mut xr);
         for &(lo, hi, slot) in &MIXED_8K {
-            let want = if matches!(slot, S(_, w) if w == win) { 1 << 24 } else { 1 << 26 };
+            let want = if matches!(slot, S(_, w) if w == win) {
+                1 << 24
+            } else {
+                1 << 26
+            };
             for (i, &x) in xr.iter().enumerate().take(hi).skip(lo) {
                 assert_eq!(x, want, "subblock_gain[{win}], {slot:?}: line {i}");
             }

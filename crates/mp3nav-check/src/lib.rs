@@ -44,7 +44,13 @@ struct Src<'a> {
 
 impl<'a> Src<'a> {
     fn new(data: &'a [u8], reads: Reads, seekable: bool) -> Self {
-        Src { data, pos: 0, reads, step: 0, seekable }
+        Src {
+            data,
+            pos: 0,
+            reads,
+            step: 0,
+            seekable,
+        }
     }
 }
 
@@ -128,16 +134,44 @@ impl Out {
     /// A one-line summary of where two runs first disagree (never prints the PCM).
     fn diff(&self, other: &Out) -> String {
         for (name, a, b) in [
-            ("open", format!("{:?}", self.open), format!("{:?}", other.open)),
-            ("channels", format!("{}", self.channels), format!("{}", other.channels)),
+            (
+                "open",
+                format!("{:?}", self.open),
+                format!("{:?}", other.open),
+            ),
+            (
+                "channels",
+                format!("{}", self.channels),
+                format!("{}", other.channels),
+            ),
             ("rate", format!("{}", self.rate), format!("{}", other.rate)),
-            ("duration", format!("{:?}", self.duration), format!("{:?}", other.duration)),
-            ("exact", format!("{}", self.exact), format!("{}", other.exact)),
-            ("skipped", format!("{}", self.skipped), format!("{}", other.skipped)),
+            (
+                "duration",
+                format!("{:?}", self.duration),
+                format!("{:?}", other.duration),
+            ),
+            (
+                "exact",
+                format!("{}", self.exact),
+                format!("{}", other.exact),
+            ),
+            (
+                "skipped",
+                format!("{}", self.skipped),
+                format!("{}", other.skipped),
+            ),
             ("end", format!("{:?}", self.end), format!("{:?}", other.end)),
             ("tell", format!("{}", self.tell), format!("{}", other.tell)),
-            ("seeks", format!("{:?}", self.seeks), format!("{:?}", other.seeks)),
-            ("seek_tell", format!("{}", self.seek_tell), format!("{}", other.seek_tell)),
+            (
+                "seeks",
+                format!("{:?}", self.seeks),
+                format!("{:?}", other.seeks),
+            ),
+            (
+                "seek_tell",
+                format!("{}", self.seek_tell),
+                format!("{}", other.seek_tell),
+            ),
         ] {
             if a != b {
                 return format!("{name}: {a} != {b}");
@@ -150,7 +184,11 @@ impl Out {
                 .zip(&other.pcm)
                 .position(|(a, b)| a != b)
                 .unwrap_or_else(|| self.pcm.len().min(other.pcm.len()));
-            return format!("pcm: len {} != {}, first difference at {at}", self.pcm.len(), other.pcm.len());
+            return format!(
+                "pcm: len {} != {}, first difference at {at}",
+                self.pcm.len(),
+                other.pcm.len()
+            );
         }
         match (&self.after_seek, &other.after_seek) {
             (Some(a), Some(b)) => {
@@ -170,7 +208,9 @@ impl Out {
                     return format!("after-seek tell: {} != {}", a.2, b.2);
                 }
             }
-            (a, b) if a.is_some() != b.is_some() => return "after-seek: one run has none".to_string(),
+            (a, b) if a.is_some() != b.is_some() => {
+                return "after-seek: one run has none".to_string();
+            }
             _ => {}
         }
         "runs differ somewhere unlisted".to_string()
@@ -238,7 +278,9 @@ impl<'a> Runner<'a> {
         if self.buf.len() != need {
             self.buf.resize(need, 0);
         }
-        let r = self.stream.read(&mut self.win, &mut self.src, &mut self.buf);
+        let r = self
+            .stream
+            .read(&mut self.win, &mut self.src, &mut self.buf);
         self.work("read")?;
         self.reads += 1;
         if let Ok(n) = r {
@@ -382,26 +424,41 @@ pub fn check_frame(data: &[u8]) -> Result<(), String> {
         let rest = data.get(pos..).unwrap_or(&[]);
         let d = dec.decode_frame(rest, &mut pcm);
         let w = dec.work();
-        w.check(0).map_err(|e| format!("decode_frame at {pos}: work check failed ({e}): {w:?}"))?;
+        w.check(0)
+            .map_err(|e| format!("decode_frame at {pos}: work check failed ({e}): {w:?}"))?;
         match d.result {
             Err(DecodeError::Truncated) => {
                 if d.used > rest.len() {
-                    return Err(format!("Truncated used {} past {} remaining bytes at {pos}", d.used, rest.len()));
+                    return Err(format!(
+                        "Truncated used {} past {} remaining bytes at {pos}",
+                        d.used,
+                        rest.len()
+                    ));
                 }
                 break;
             }
             Err(DecodeError::Bad) => {
                 if d.used == 0 || d.used > rest.len() {
-                    return Err(format!("Bad used {} (remaining {}) at {pos}", d.used, rest.len()));
+                    return Err(format!(
+                        "Bad used {} (remaining {}) at {pos}",
+                        d.used,
+                        rest.len()
+                    ));
                 }
                 pos += d.used;
             }
             Err(DecodeError::SmallBuffer) => {
-                return Err(format!("SmallBuffer with a full 2304-short buffer at {pos}"));
+                return Err(format!(
+                    "SmallBuffer with a full 2304-short buffer at {pos}"
+                ));
             }
             Ok((n, info)) => {
                 if d.used == 0 || d.used > rest.len() {
-                    return Err(format!("Ok used {} (remaining {}) at {pos}", d.used, rest.len()));
+                    return Err(format!(
+                        "Ok used {} (remaining {}) at {pos}",
+                        d.used,
+                        rest.len()
+                    ));
                 }
                 if n == 0 || n > 1152 {
                     return Err(format!("Ok({n}) samples per channel at {pos}"));
@@ -415,9 +472,13 @@ pub fn check_frame(data: &[u8]) -> Result<(), String> {
     }
     let d = dec.decode_frame(&[], &mut pcm);
     let w = dec.work();
-    w.check(0).map_err(|e| format!("decode_frame(empty): work check failed ({e}): {w:?}"))?;
+    w.check(0)
+        .map_err(|e| format!("decode_frame(empty): work check failed ({e}): {w:?}"))?;
     if d.result != Err(DecodeError::Truncated) || d.used != 0 {
-        return Err(format!("empty input: {:?} used {}, want Truncated used 0", d.result, d.used));
+        return Err(format!(
+            "empty input: {:?} used {}, want Truncated used 0",
+            d.result, d.used
+        ));
     }
     Ok(())
 }
@@ -433,7 +494,11 @@ pub fn check_frame(data: &[u8]) -> Result<(), String> {
 pub fn check_stream(data: &[u8]) -> Result<(), String> {
     let (settings, input) = Settings::parse(data);
     let params = settings.params();
-    let whole = Params { reads: Reads::Whole, capacity: 2304, ..params };
+    let whole = Params {
+        reads: Reads::Whole,
+        capacity: 2304,
+        ..params
+    };
     // No segment reads in the identity runs: any segment (call- or sample-counted) ends at a
     // capacity-dependent position, and the next seek discards the unread remainder, so totals
     // differ by construction (pre-campaign findings, 2026-12-11). Segments are exercised by
@@ -441,7 +506,10 @@ pub fn check_stream(data: &[u8]) -> Result<(), String> {
     let primary = run(input, &params, &settings.seeks, false, 0, true)?;
     let reference = run(input, &whole, &settings.seeks, false, 0, true)?;
     if !primary.same_run(&reference) {
-        return Err(format!("identity (settings vs whole reads, capacity 2304): {}", primary.diff(&reference)));
+        return Err(format!(
+            "identity (settings vs whole reads, capacity 2304): {}",
+            primary.diff(&reference)
+        ));
     }
     if !settings.forward {
         for &target in &settings.seeks {
@@ -452,13 +520,16 @@ pub fn check_stream(data: &[u8]) -> Result<(), String> {
                 let what = match (ra, rb) {
                     (Some(a), Some(b)) if a.0 != b.0 => format!("result {:?} != {:?}", a.0, b.0),
                     (Some(a), Some(b)) if a.1 != b.1 => {
-                        let at = a
-                            .1
-                            .iter()
-                            .zip(&b.1)
-                            .position(|(x, y)| x != y)
-                            .unwrap_or_else(|| a.1.len().min(b.1.len()));
-                        format!("pcm len {} != {}, first difference at {at}", a.1.len(), b.1.len())
+                        let at =
+                            a.1.iter()
+                                .zip(&b.1)
+                                .position(|(x, y)| x != y)
+                                .unwrap_or_else(|| a.1.len().min(b.1.len()));
+                        format!(
+                            "pcm len {} != {}, first difference at {at}",
+                            a.1.len(),
+                            b.1.len()
+                        )
                     }
                     (Some(a), Some(b)) => format!("tell {} != {}", a.2, b.2),
                     _ => "one run has no after-seek reads".to_string(),
@@ -469,7 +540,10 @@ pub fn check_stream(data: &[u8]) -> Result<(), String> {
     }
     // Re-open: the same Stream instance, used for the second half first, then opened on the
     // whole input through a fresh seekable source (the caller rewinds by supplying one).
-    let seekable = Params { forward: false, ..params };
+    let seekable = Params {
+        forward: false,
+        ..params
+    };
     let fresh = run(input, &seekable, &[], false, 0, true)?;
     let other = input.get(input.len() / 2..).unwrap_or(&[]);
     let mut r = Runner::new(
@@ -492,7 +566,10 @@ pub fn check_stream(data: &[u8]) -> Result<(), String> {
     }
     let reopened = r.snapshot(open, end, Vec::new(), 0, None);
     if !fresh.same_run(&reopened) {
-        return Err(format!("re-open after other input: {}", fresh.diff(&reopened)));
+        return Err(format!(
+            "re-open after other input: {}",
+            fresh.diff(&reopened)
+        ));
     }
     Ok(())
 }

@@ -1,10 +1,10 @@
 //! Layer I/II frame parsing and subband samples (SPEC 4.1 CRC, 4.3, 7).
 mod common;
 
-use common::l12gen::{generate, GenFrame, Spec};
 use common::BitWriter;
-use mp3nav_core::header::{parse_header, Header, Layer, Mode, Version};
-use mp3nav_core::l12::frame::{granule, parse, Invalid, Parsed, Side};
+use common::l12gen::{GenFrame, Spec, generate};
+use mp3nav_core::header::{Header, Layer, Mode, Version, parse_header};
+use mp3nav_core::l12::frame::{Invalid, Parsed, Side, granule, parse};
 use mp3nav_core::l12::tables::layer2_table;
 
 const Q26: f64 = 67_108_864.0;
@@ -50,7 +50,11 @@ fn check_frame(f: &GenFrame, protected: bool, what: &str) -> usize {
     let h = header_of(&f.bytes);
     let mut side = Side::default();
     let p = parse(&f.bytes, &h, &mut side).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-    assert_eq!(p.crc_ok, if protected { Some(true) } else { None }, "{what}");
+    assert_eq!(
+        p.crc_ok,
+        if protected { Some(true) } else { None },
+        "{what}"
+    );
     let mut nonzero = 0;
     for g in 0..12 {
         let mut out = [[0i32; 32]; 6];
@@ -81,7 +85,15 @@ fn parse_matches_generator() {
     // (name, version, layer, mode, mode extensions, kbit/s, rate)
     let cases: Vec<(&str, Version, Layer, Mode, Vec<u8>, u32, u32)> = vec![
         ("l1_m1_44_stereo", Mpeg1, I, Stereo, vec![0], 384, 44_100),
-        ("l1_m1_44_joint", Mpeg1, I, JointStereo, vec![0, 1, 2, 3], 256, 44_100),
+        (
+            "l1_m1_44_joint",
+            Mpeg1,
+            I,
+            JointStereo,
+            vec![0, 1, 2, 3],
+            256,
+            44_100,
+        ),
         ("l1_m1_44_dual", Mpeg1, I, DualChannel, vec![0], 320, 44_100),
         ("l1_m1_44_mono", Mpeg1, I, Mono, vec![0], 192, 44_100),
         ("l1_m1_48_stereo", Mpeg1, I, Stereo, vec![0], 448, 48_000),
@@ -90,9 +102,25 @@ fn parse_matches_generator() {
         ("l1_m2_16_mono", Mpeg2, I, Mono, vec![0], 32, 16_000),
         ("l1_m25_8_stereo", Mpeg25, I, Stereo, vec![0], 64, 8_000),
         ("l2_b2a", Mpeg1, II, Stereo, vec![0], 128, 44_100),
-        ("l2_b2b_joint", Mpeg1, II, JointStereo, vec![0, 1, 2, 3], 192, 44_100),
+        (
+            "l2_b2b_joint",
+            Mpeg1,
+            II,
+            JointStereo,
+            vec![0, 1, 2, 3],
+            192,
+            44_100,
+        ),
         ("l2_b2c", Mpeg1, II, Stereo, vec![0], 64, 48_000),
-        ("l2_b2c_joint_ext3", Mpeg1, II, JointStereo, vec![3], 64, 48_000),
+        (
+            "l2_b2c_joint_ext3",
+            Mpeg1,
+            II,
+            JointStereo,
+            vec![3],
+            64,
+            48_000,
+        ),
         ("l2_b2d", Mpeg1, II, Stereo, vec![0], 96, 32_000),
         ("l2_lsf_24", Mpeg2, II, Stereo, vec![0], 160, 24_000),
         ("l2_lsf_m25_8_mono", Mpeg25, II, Mono, vec![0], 32, 8_000),
@@ -103,7 +131,9 @@ fn parse_matches_generator() {
     for (name, version, layer, mode, exts, kbps, rate) in cases {
         for ext in exts {
             for protected in [false, true] {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let mut s = spec(version, layer, mode, ext, kbps, rate);
                 s.protected = protected;
                 s.seed = seed;
@@ -177,7 +207,11 @@ fn scalefactor_63_decodes() {
         let mut out = [[0i32; 32]; 6];
         assert_eq!(granule(&bytes, &h, &side, &p, g, &mut out), 1);
         let x = want(g as u32 % 7, 7, 63);
-        assert!((out[0][0] as f64 - x).abs() <= 4.0, "Layer I g {g}: {} vs {x}", out[0][0]);
+        assert!(
+            (out[0][0] as f64 - x).abs() <= 4.0,
+            "Layer I g {g}: {} vs {x}",
+            out[0][0]
+        );
     }
 
     // Layer II (B.2a): sb 0, channel 0 allocation 4 (row A: 31 levels, 5-bit samples), scfsi 0
@@ -185,7 +219,10 @@ fn scalefactor_63_decodes() {
     let s = spec(Version::Mpeg1, Layer::II, Mode::Stereo, 0, 128, 44_100);
     let (_, h) = hand_frame(&s, &BitWriter::new());
     let t = layer2_table(&h);
-    assert_eq!(t.quant(0, 4).map(|q| (q.levels, q.bits, q.grouped)), Some((31, 5, false)));
+    assert_eq!(
+        t.quant(0, 4).map(|q| (q.levels, q.bits, q.grouped)),
+        Some((31, 5, false))
+    );
     let mut w = BitWriter::new();
     for sb in 0..t.sblimit {
         for ch in 0..2 {
@@ -207,7 +244,11 @@ fn scalefactor_63_decodes() {
         for k in 0..3 {
             let slot = 3 * g as u32 + k as u32;
             let x = want(7 * slot % 31, 31, [63, 5, 63][g / 4]);
-            assert!((out[k][0] as f64 - x).abs() <= 4.0, "Layer II slot {slot}: {} vs {x}", out[k][0]);
+            assert!(
+                (out[k][0] as f64 - x).abs() <= 4.0,
+                "Layer II slot {slot}: {} vs {x}",
+                out[k][0]
+            );
         }
     }
 }
@@ -313,7 +354,10 @@ fn unused_codes_decode_bounded() {
     };
     let check = |sb: usize, slot: usize, v: u32, l: u32, scf: u32| {
         let got = out[slot][sb] as f64;
-        assert!((got - want(v, l, scf)).abs() <= 4.0, "sb {sb} slot {slot}: {got}");
+        assert!(
+            (got - want(v, l, scf)).abs() <= 4.0,
+            "sb {sb} slot {slot}: {got}"
+        );
     };
     for slot in 0..3 {
         check(0, slot, 7, 7, 10);
@@ -365,7 +409,8 @@ fn random_frames_never_panic() {
         let version = [3u8, 2, 0][(next() % 3) as usize];
         let layer = 2 + (next() % 2) as u8; // 3 = I, 2 = II
         let b1 = 0xE0 | version << 3 | layer << 1 | (next() & 1) as u8;
-        let b2 = ((1 + next() % 14) as u8) << 4 | ((next() % 3) as u8) << 2 | ((next() & 1) as u8) << 1;
+        let b2 =
+            ((1 + next() % 14) as u8) << 4 | ((next() % 3) as u8) << 2 | ((next() & 1) as u8) << 1;
         let b3 = ((next() & 0xFF) as u8) & 0xF0;
         let h = parse_header([0xFF, b1, b2, b3]).expect("valid header");
         let mut frame: Vec<u8> = (0..h.frame_len).map(|_| next() as u8).collect();
@@ -387,7 +432,16 @@ fn random_frames_never_panic() {
                 for g in 0..13 {
                     let mut out = [[0i32; 32]; 6];
                     let c = granule(&frame, &h, &side, &p, g, &mut out);
-                    assert_eq!(c, if g > 11 { 0 } else if h.layer == Layer::I { 1 } else { 3 });
+                    assert_eq!(
+                        c,
+                        if g > 11 {
+                            0
+                        } else if h.layer == Layer::I {
+                            1
+                        } else {
+                            3
+                        }
+                    );
                 }
                 let mut small = [[0i32; 32]; 1];
                 if h.channels() == 2 {

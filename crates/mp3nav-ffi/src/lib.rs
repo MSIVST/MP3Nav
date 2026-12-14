@@ -106,7 +106,11 @@ pub unsafe extern "C" fn mp3nav_frame_decode(
     // SPEC 6: a null `in` with `avail` 0 is the empty input (TRUNCATED, used already 0); with
     // `avail` > 0 it is ARG. Checked before `pcm` is touched.
     if input.is_null() {
-        return if avail == 0 { MP3NAV_FRAME_TRUNCATED } else { MP3NAV_FRAME_ARG };
+        return if avail == 0 {
+            MP3NAV_FRAME_TRUNCATED
+        } else {
+            MP3NAV_FRAME_ARG
+        };
     }
     if pcm.is_null()
         || !pcm.is_aligned()
@@ -187,10 +191,28 @@ pub unsafe extern "C" fn mp3nav_frame_decode_onstack(
     capacity: usize,
     info: *mut mp3nav_frame_info,
 ) -> c_int {
-    let Some(ros) = ros else { return MP3NAV_FRAME_ARG };
-    let mut job = DecodeJob { d, input, avail, used, pcm, capacity, info, result: MP3NAV_FRAME_ARG };
+    let Some(ros) = ros else {
+        return MP3NAV_FRAME_ARG;
+    };
+    let mut job = DecodeJob {
+        d,
+        input,
+        avail,
+        used,
+        pcm,
+        capacity,
+        info,
+        result: MP3NAV_FRAME_ARG,
+    };
     // SAFETY: `run_decode` takes a `DecodeJob`, which lives through the call.
-    unsafe { ros(run_decode, ptr::addr_of_mut!(job).cast(), stack, stack_words) };
+    unsafe {
+        ros(
+            run_decode,
+            ptr::addr_of_mut!(job).cast(),
+            stack,
+            stack_words,
+        )
+    };
     job.result
 }
 
@@ -368,7 +390,13 @@ mod tests {
             }
             assert_eq!(n, 1152, "frame at {pos}");
             assert_eq!(
-                (info.layer, info.version, info.channels, info.rate, info.bitrate),
+                (
+                    info.layer,
+                    info.version,
+                    info.channels,
+                    info.rate,
+                    info.bitrate
+                ),
                 (2, 0, 2, 44_100, 192_000)
             );
             pos += used;
@@ -396,12 +424,28 @@ mod tests {
         let mut used = 99usize;
         unsafe {
             assert_eq!(
-                mp3nav_frame_decode(d, ptr::null(), 0, &mut used, pcm.as_mut_ptr(), pcm.len(), ptr::null_mut()),
+                mp3nav_frame_decode(
+                    d,
+                    ptr::null(),
+                    0,
+                    &mut used,
+                    pcm.as_mut_ptr(),
+                    pcm.len(),
+                    ptr::null_mut()
+                ),
                 MP3NAV_FRAME_TRUNCATED
             );
             assert_eq!(used, 0);
             assert_eq!(
-                mp3nav_frame_decode(d, ptr::null(), 5, &mut used, pcm.as_mut_ptr(), pcm.len(), ptr::null_mut()),
+                mp3nav_frame_decode(
+                    d,
+                    ptr::null(),
+                    5,
+                    &mut used,
+                    pcm.as_mut_ptr(),
+                    pcm.len(),
+                    ptr::null_mut()
+                ),
                 MP3NAV_FRAME_ARG
             );
             assert_eq!(used, 0);

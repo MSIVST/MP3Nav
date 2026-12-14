@@ -66,7 +66,11 @@ fn line(v: i32, e4: i32) -> i32 {
     if n == 0 {
         return 0;
     }
-    let m = if (n as usize) < TABLE_LEN { POW43[n as usize] } else { mant43(n) };
+    let m = if (n as usize) < TABLE_LEN {
+        POW43[n as usize]
+    } else {
+        mant43(n)
+    };
     // xr 2^26 = M 2^(E - 31) F 2^(e4 >> 2) 2^(-31) 2^26 = M F / 2^s, with M F in [2^62, 2^64).
     let p = m as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64;
     let s = 36 - (e4 >> 2) - exp43(n) as i32;
@@ -80,12 +84,20 @@ fn line(v: i32, e4: i32) -> i32 {
     // mag <= 2^31: negated it is at least i32::MIN (2^31 as i32 is i32::MIN, its own negation),
     // and positive it clamps to i32::MAX. In 32 bits, the same as an i64 clamp.
     let mag = mag.min(1 << 31) as u32;
-    if v < 0 { (mag as i32).wrapping_neg() } else { mag.min(i32::MAX as u32) as i32 }
+    if v < 0 {
+        (mag as i32).wrapping_neg()
+    } else {
+        mag.min(i32::MAX as u32) as i32
+    }
 }
 
 /// e4 of long band `b`.
 fn long_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize) -> i32 {
-    let pre = if sf.preflag { PRETAB.get(b).copied().unwrap_or(0) } else { 0 };
+    let pre = if sf.preflag {
+        PRETAB.get(b).copied().unwrap_or(0)
+    } else {
+        0
+    };
     let scf = sf.l.get(b).copied().unwrap_or(0) as i32 + pre as i32;
     gc.global_gain as i32 - 210 - (scf << (1 + gc.scalefac_scale as u32))
 }
@@ -112,7 +124,11 @@ pub fn requantize(
 ) {
     let end = end.min(576);
     let mut put = |lo: u16, hi: u16, e4: i32| {
-        let lines = xr.iter_mut().zip(is).take((hi as usize).min(end)).skip(lo as usize);
+        let lines = xr
+            .iter_mut()
+            .zip(is)
+            .take((hi as usize).min(end))
+            .skip(lo as usize);
         lines.for_each(|(x, &v)| *x = line(v, e4));
     };
     if !(gc.window_switching && gc.block_type == 2) {

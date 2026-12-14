@@ -47,14 +47,16 @@ pub fn parse(side: &[u8], h: &Header) -> Result<SideInfo, SideInfoError> {
     let lsf = h.is_lsf();
     let nch = h.channels();
     let mut r = BitReader::new(side);
-    let mut si = SideInfo::default();
-    si.main_data_begin = r.read(if lsf { 8 } else { 9 }) as u16;
-    si.private_bits = r.read(match (lsf, nch) {
-        (false, 1) => 5,
-        (false, _) => 3,
-        (true, 1) => 1,
-        (true, _) => 2,
-    }) as u8;
+    let mut si = SideInfo {
+        main_data_begin: r.read(if lsf { 8 } else { 9 }) as u16,
+        private_bits: r.read(match (lsf, nch) {
+            (false, 1) => 5,
+            (false, _) => 3,
+            (true, 1) => 1,
+            (true, _) => 2,
+        }) as u8,
+        ..SideInfo::default()
+    };
     if !lsf {
         for scfsi in si.scfsi.iter_mut().take(nch) {
             for s in scfsi {
@@ -87,7 +89,11 @@ pub fn parse(side: &[u8], h: &Header) -> Result<SideInfo, SideInfoError> {
                 // Implied regions (11172-3 2.4.2.7; same for LSF in 13818-3): the first
                 // region ends at long sfb 8 for pure short blocks, else 7; region1 takes
                 // the remaining long bands (region0 + region1 = 20, i.e. up to line 576).
-                g.region0_count = if g.block_type == 2 && !g.mixed_block { 8 } else { 7 };
+                g.region0_count = if g.block_type == 2 && !g.mixed_block {
+                    8
+                } else {
+                    7
+                };
                 g.region1_count = 20 - g.region0_count;
             } else {
                 for t in g.table_select.iter_mut() {

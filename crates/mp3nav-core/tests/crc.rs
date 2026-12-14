@@ -2,7 +2,9 @@
 use mp3nav_core::crc::{crc16, crc16_bits};
 
 fn lcg(s: &mut u64) -> u64 {
-    *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *s = s
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     *s >> 33
 }
 
@@ -29,7 +31,12 @@ fn crc_bits_matches_bitwise_reference() {
     for n in 0..64 {
         let d = random_bytes(&mut s, n * 40 / 63);
         for nbits in 0..=8 * d.len() + 9 {
-            assert_eq!(crc16_bits(0xFFFF, &d, nbits), reference(0xFFFF, &d, nbits), "len {} nbits {nbits}", d.len());
+            assert_eq!(
+                crc16_bits(0xFFFF, &d, nbits),
+                reference(0xFFFF, &d, nbits),
+                "len {} nbits {nbits}",
+                d.len()
+            );
         }
     }
 }
@@ -42,7 +49,10 @@ fn crc_bits_extends_crc16() {
         assert_eq!(crc16(&d), crc16_bits(0xFFFF, &d, 8 * d.len()));
         for k in 0..=d.len() {
             let (a, b) = d.split_at(k);
-            assert_eq!(crc16_bits(crc16_bits(0xFFFF, a, 8 * k), b, 8 * b.len()), crc16(&d));
+            assert_eq!(
+                crc16_bits(crc16_bits(0xFFFF, a, 8 * k), b, 8 * b.len()),
+                crc16(&d)
+            );
         }
     }
 }

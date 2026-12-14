@@ -6,6 +6,10 @@ pub trait Source {
     fn read(&mut self, buf: &mut [u8]) -> usize;
     /// Length from the stream base; `None` for a forward-only source.
     fn len(&self) -> Option<u64>;
+    /// Whether the source holds no bytes (unknown length counts as not empty).
+    fn is_empty(&self) -> bool {
+        self.len() == Some(0)
+    }
     /// Moves to `pos` from the stream base; false on failure (always false when forward-only).
     fn seek(&mut self, pos: u64) -> bool;
 }

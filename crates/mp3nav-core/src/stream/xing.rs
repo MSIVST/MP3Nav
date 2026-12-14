@@ -24,7 +24,12 @@ pub struct Xing {
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
     let w = b.get(at..at.checked_add(4)?)?;
-    Some(u32::from_be_bytes([*w.first()?, *w.get(1)?, *w.get(2)?, *w.get(3)?]))
+    Some(u32::from_be_bytes([
+        *w.first()?,
+        *w.get(1)?,
+        *w.get(2)?,
+        *w.get(3)?,
+    ]))
 }
 
 /// The tag id at `at`: `Some(vbr)` for `Xing` (true) or `Info` (false).
@@ -78,15 +83,15 @@ pub fn parse(frame: &[u8], h: &Header) -> Option<Xing> {
     if flags & 8 != 0 {
         p += 4;
     }
-    if let (Some(enc), Some(e)) = (frame.get(p..p + 4), frame.get(p..p + 24)) {
-        if matches!(enc, b"LAME" | b"Lavf" | b"Lavc") {
-            let b21 = u16::from(*e.get(21)?);
-            let b22 = u16::from(*e.get(22)?);
-            let b23 = u16::from(*e.get(23)?);
-            x.lame = true;
-            x.delay = b21 << 4 | b22 >> 4;
-            x.padding = (b22 & 0xF) << 8 | b23;
-        }
+    if let (Some(enc), Some(e)) = (frame.get(p..p + 4), frame.get(p..p + 24))
+        && matches!(enc, b"LAME" | b"Lavf" | b"Lavc")
+    {
+        let b21 = u16::from(*e.get(21)?);
+        let b22 = u16::from(*e.get(22)?);
+        let b23 = u16::from(*e.get(23)?);
+        x.lame = true;
+        x.delay = b21 << 4 | b22 >> 4;
+        x.padding = (b22 & 0xF) << 8 | b23;
     }
     Some(x)
 }

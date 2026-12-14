@@ -15,10 +15,26 @@ pub struct Quant {
 impl Quant {
     fn from_levels(levels: u32) -> Quant {
         match levels {
-            3 => Quant { levels, bits: 5, grouped: true },
-            5 => Quant { levels, bits: 7, grouped: true },
-            9 => Quant { levels, bits: 10, grouped: true },
-            _ => Quant { levels, bits: (levels + 1).trailing_zeros(), grouped: false },
+            3 => Quant {
+                levels,
+                bits: 5,
+                grouped: true,
+            },
+            5 => Quant {
+                levels,
+                bits: 7,
+                grouped: true,
+            },
+            9 => Quant {
+                levels,
+                bits: 10,
+                grouped: true,
+            },
+            _ => Quant {
+                levels,
+                bits: (levels + 1).trailing_zeros(),
+                grouped: false,
+            },
         }
     }
 }
@@ -26,20 +42,32 @@ impl Quant {
 /// Layer I: allocation 1-14 gives 2^(alloc+1) - 1 levels in alloc + 1 bits; 0 and 15 give `None`.
 pub fn layer1_quant(alloc: u32) -> Option<Quant> {
     if (1..=14).contains(&alloc) {
-        Some(Quant { levels: (1 << (alloc + 1)) - 1, bits: alloc + 1, grouped: false })
+        Some(Quant {
+            levels: (1 << (alloc + 1)) - 1,
+            bits: alloc + 1,
+            grouped: false,
+        })
     } else {
         None
     }
 }
 
 // Rows A-H of SPEC 4.3: quantiser levels for allocation index 1, 2, ...
-const ROW_A: &[u32] = &[3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535];
-const ROW_B: &[u32] = &[3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 65535];
+const ROW_A: &[u32] = &[
+    3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535,
+];
+const ROW_B: &[u32] = &[
+    3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 65535,
+];
 const ROW_C: &[u32] = &[3, 5, 7, 9, 15, 31, 65535];
 const ROW_D: &[u32] = &[3, 5, 65535];
-const ROW_E: &[u32] = &[3, 5, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767];
+const ROW_E: &[u32] = &[
+    3, 5, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767,
+];
 const ROW_F: &[u32] = &[3, 5, 9, 15, 31, 63, 127];
-const ROW_G: &[u32] = &[3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383];
+const ROW_G: &[u32] = &[
+    3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383,
+];
 const ROW_H: &[u32] = &[3, 5, 9];
 
 /// Rows indexed A = 0 ... H = 7, with their allocation bits.
@@ -124,11 +152,7 @@ pub fn layer2_table(h: &Header) -> &'static Layer2Table {
     }
     let kbps = h.bitrate / 1000 / if h.mode == Mode::Mono { 1 } else { 2 };
     if kbps < 56 {
-        if h.sample_rate == 32_000 {
-            &B2D
-        } else {
-            &B2C
-        }
+        if h.sample_rate == 32_000 { &B2D } else { &B2C }
     } else if kbps >= 96 && h.sample_rate != 48_000 {
         &B2B
     } else {

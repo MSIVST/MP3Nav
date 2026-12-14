@@ -24,7 +24,11 @@ struct Open<'a> {
 
 impl<'a> Open<'a> {
     fn new(data: &'a [u8], window: usize, forward: bool) -> Self {
-        let mut o = Open { s: Box::default(), win: vec![0; window], src: source(data, Reads::Whole, forward) };
+        let mut o = Open {
+            s: Box::default(),
+            win: vec![0; window],
+            src: source(data, Reads::Whole, forward),
+        };
         assert_eq!(o.s.open(&mut o.win, &mut o.src), Ok(()));
         o
     }
@@ -60,7 +64,10 @@ impl<'a> Open<'a> {
 }
 
 fn by_name(name: &str) -> Vec<u8> {
-    let (_, p) = stream_fixtures().into_iter().find(|(n, _)| n.contains(name)).expect(name);
+    let (_, p) = stream_fixtures()
+        .into_iter()
+        .find(|(n, _)| n.contains(name))
+        .expect(name);
     read(p)
 }
 
@@ -92,19 +99,31 @@ fn seek_zero_replays_exactly() {
         assert_eq!(f.open, Ok(()), "{name}");
         let mut o = Open::new(&data, 8192, false);
         let half = o.read_to_end(Some(f.count() / 2));
-        assert_eq!(half.len(), f.pcm.len() / 2 / f.channels as usize * f.channels as usize, "{name}");
+        assert_eq!(
+            half.len(),
+            f.pcm.len() / 2 / f.channels as usize * f.channels as usize,
+            "{name}"
+        );
         assert_eq!(o.seek(0), Ok(()), "{name}");
         assert_eq!(o.s.tell(), 0, "{name}");
         assert_eq!(o.s.duration(), f.duration, "{name}");
         let again = o.read_to_end(None);
-        assert!(again == f.pcm, "{name}: output after seek(0) differs ({} vs {})", again.len(), f.pcm.len());
+        assert!(
+            again == f.pcm,
+            "{name}: output after seek(0) differs ({} vs {})",
+            again.len(),
+            f.pcm.len()
+        );
         assert_eq!(o.s.skipped_frames(), f.skipped, "{name}");
         assert_eq!(o.s.tell(), f.tell, "{name}");
         // And again from the end of the stream.
         assert_eq!(o.seek(0), Ok(()), "{name}");
         assert_eq!(o.s.tell(), 0, "{name}");
         let third = o.read_to_end(None);
-        assert!(third == f.pcm, "{name}: output after seek(0) from the end differs");
+        assert!(
+            third == f.pcm,
+            "{name}: output after seek(0) from the end differs"
+        );
         assert_eq!(o.s.skipped_frames(), f.skipped, "{name}");
         assert_eq!(o.s.tell(), f.tell, "{name}");
     }
@@ -140,8 +159,15 @@ fn cbr_seeks_are_sample_exact() {
             assert_eq!(o.seek(t), Ok(()), "{name} seek {t}");
             assert_eq!(o.s.tell(), t, "{name} tell after seek {t}");
             let got = o.read_to_end(None);
-            assert!(t as usize <= f.count(), "{name}: target {t} past the output {}", f.count());
-            assert!(got == f.pcm[t as usize * ch..], "{name}: output after seek {t} differs from full[t..]");
+            assert!(
+                t as usize <= f.count(),
+                "{name}: target {t} past the output {}",
+                f.count()
+            );
+            assert!(
+                got == f.pcm[t as usize * ch..],
+                "{name}: output after seek {t} differs from full[t..]"
+            );
             assert_eq!(o.s.skipped_frames(), 0, "{name} seek {t}");
         }
     }
@@ -160,23 +186,41 @@ fn landing(data: &[u8], f: &Out, t: u64, max: i64, joined: bool, name: &str) -> 
     let got = o.read_to_end(None);
     let mut found = Vec::new();
     for m in -max..=max {
-        let Ok(at) = usize::try_from(t as i64 + m * spf) else { continue };
-        let Some(rest) = f.pcm.get(at * ch..) else { continue };
+        let Ok(at) = usize::try_from(t as i64 + m * spf) else {
+            continue;
+        };
+        let Some(rest) = f.pcm.get(at * ch..) else {
+            continue;
+        };
         let n = rest.len().min(got.len());
         if n >= 2048 * ch && rest[..n] == got[..n] {
             found.push(m);
         }
     }
-    assert!(found.len() <= 1, "{name}: seek {t} matches several offsets {found:?}");
+    assert!(
+        found.len() <= 1,
+        "{name}: seek {t} matches several offsets {found:?}"
+    );
     let m = found.first().copied()?;
     // The length after the seek (R14c): the end bound applies at the estimated position.
     // T is the output-numbered end of the frames, L the full output length.
-    let lo = tag.filter(|x| x.lame).map_or(0, |x| i64::from(x.delay) + 529);
-    let audio_frames = (frame_offsets(&data[audio_start(data)..]).len() - usize::from(tag.is_some())) as i64;
+    let lo = tag
+        .filter(|x| x.lame)
+        .map_or(0, |x| i64::from(x.delay) + 529);
+    let audio_frames =
+        (frame_offsets(&data[audio_start(data)..]).len() - usize::from(tag.is_some())) as i64;
     let end = audio_frames * spf - lo - m * spf;
     let bound = tag.is_some_and(|x| x.lame && x.frames > 0) && !joined;
-    let want = if bound { end.min(f.count() as i64) } else { end } - t as i64;
-    assert_eq!(got.len() as i64 / ch as i64, want, "{name}: output length after seek {t} (m = {m})");
+    let want = if bound {
+        end.min(f.count() as i64)
+    } else {
+        end
+    } - t as i64;
+    assert_eq!(
+        got.len() as i64 / ch as i64,
+        want,
+        "{name}: output length after seek {t} (m = {m})"
+    );
     Some(m)
 }
 
@@ -189,18 +233,31 @@ fn landings(stems: &[&str], max: i64) {
         let spf = first_frame(&data).0 as i64;
         for t in [d / 2, d / 4 * 3] {
             let m = landing(&data, &f, t, max, false, stem);
-            eprintln!("landing: {stem} target {t} -> e = {:?} samples", m.map(|m| m * spf));
+            eprintln!(
+                "landing: {stem} target {t} -> e = {:?} samples",
+                m.map(|m| m * spf)
+            );
             if m.is_none() {
                 missed.push(format!("{stem} target {t}"));
             }
         }
     }
-    assert!(missed.is_empty(), "landed more than {max} frames away: {missed:?}");
+    assert!(
+        missed.is_empty(),
+        "landed more than {max} frames away: {missed:?}"
+    );
 }
 
 #[test]
 fn toc_seeks_land_within_one_frame() {
-    landings(&["lame_vbr2_joint", "lame_v5_mono_22k", "id3v24_art_footer_vbr2_v1"], 1);
+    landings(
+        &[
+            "lame_vbr2_joint",
+            "lame_v5_mono_22k",
+            "id3v24_art_footer_vbr2_v1",
+        ],
+        1,
+    );
 }
 
 #[test]
@@ -239,7 +296,10 @@ fn seek_on_forward_only_is_unsupported() {
     assert_eq!(o.seek(0), Err(StreamError::Unsupported));
     assert_eq!(o.seek(40_000), Err(StreamError::Unsupported));
     got.extend(o.read_to_end(None));
-    assert!(got == f.pcm, "reads after a refused seek differ from the unseeked run");
+    assert!(
+        got == f.pcm,
+        "reads after a refused seek differ from the unseeked run"
+    );
 }
 
 #[test]
@@ -254,7 +314,10 @@ fn seek_on_closed_stream_is_arg() {
 fn seek_failure_is_sticky() {
     let data = by_name("lame_cbr128_stereo");
     let broken = Rc::new(Cell::new(false));
-    let mut src = SeekSwitch { inner: MemorySource::new(&data), broken: broken.clone() };
+    let mut src = SeekSwitch {
+        inner: MemorySource::new(&data),
+        broken: broken.clone(),
+    };
     let mut win = vec![0u8; 8192];
     let mut s = Box::<Stream>::default();
     assert_eq!(s.open(&mut win, &mut src), Ok(()));
@@ -262,7 +325,10 @@ fn seek_failure_is_sticky() {
     assert!(s.read(&mut win, &mut src, &mut pcm).unwrap() > 0);
     broken.set(true);
     assert_eq!(s.seek(&mut win, &mut src, 20_000), Err(StreamError::Decode));
-    assert_eq!(s.read(&mut win, &mut src, &mut pcm), Err(StreamError::Decode));
+    assert_eq!(
+        s.read(&mut win, &mut src, &mut pcm),
+        Err(StreamError::Decode)
+    );
     assert_eq!(s.seek(&mut win, &mut src, 0), Err(StreamError::Decode));
     broken.set(false);
     assert_eq!(s.seek(&mut win, &mut src, 0), Err(StreamError::Decode));
@@ -278,9 +344,15 @@ fn joined_file_seeks() {
     let mut o = Open::new(&data, 8192, false);
     o.read_to_end(Some(70_000));
     assert_eq!(o.seek(0), Ok(()));
-    assert!(o.read_to_end(None) == f.pcm, "seek(0) did not replay the joined stream");
+    assert!(
+        o.read_to_end(None) == f.pcm,
+        "seek(0) did not replay the joined stream"
+    );
     let m = landing(&data, &f, 100_000, 1, true, "joined");
-    eprintln!("joined landing: target 100000 -> e = {:?} samples", m.map(|m| m * 1152));
+    eprintln!(
+        "joined landing: target 100000 -> e = {:?} samples",
+        m.map(|m| m * 1152)
+    );
     assert!(m.is_some(), "seek 100000 landed more than one frame away");
 }
 
@@ -305,7 +377,12 @@ fn corpus() -> Vec<(String, PathBuf)> {
             .filter(|p| p.extension().is_some_and(|e| e == "mp3"))
             .collect();
         names.sort();
-        v.extend(names.into_iter().map(|p| (format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()), p)));
+        v.extend(names.into_iter().map(|p| {
+            (
+                format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()),
+                p,
+            )
+        }));
     }
     v
 }
@@ -337,7 +414,10 @@ fn damaged_run(data: &[u8], forward: bool, what: &str) {
     let d = s.duration().unwrap_or(data.len() as u64 * 8);
     for t in [0, d / 2, d.saturating_add(1_000_000)] {
         let r = s.seek(&mut win, &mut src, t);
-        assert!(r.is_ok() || r == Err(StreamError::Decode), "{what}: seek {t} gave {r:?}");
+        assert!(
+            r.is_ok() || r == Err(StreamError::Decode),
+            "{what}: seek {t} gave {r:?}"
+        );
         for _ in 0..10 {
             if !matches!(s.read(&mut win, &mut src, &mut pcm), Ok(n) if n > 0) {
                 break;
@@ -350,9 +430,10 @@ fn damaged_run(data: &[u8], forward: bool, what: &str) {
 fn stream_damage_terminates() {
     for (name, path) in corpus() {
         let data = read(&path);
-        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-        }));
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15
+            ^ name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+            }));
         let mut variants: Vec<(String, Vec<u8>)> = vec![("whole".into(), data.clone())];
         for i in 0..41 {
             variants.push((format!("cut {i}/40"), data[..data.len() * i / 40].to_vec()));
@@ -399,7 +480,11 @@ fn garbage_xing_fields_are_safe() {
     for t in [0, 1, 50_000, d / 2, u64::MAX] {
         assert_eq!(o.seek(t), Ok(()), "seek {t}");
         let got = o.read_to_end(None);
-        assert!(got.len() / o.s.channels() as usize <= ceiling, "seek {t}: {} samples", got.len());
+        assert!(
+            got.len() / o.s.channels() as usize <= ceiling,
+            "seek {t}: {} samples",
+            got.len()
+        );
     }
 }
 
@@ -416,7 +501,10 @@ fn nonmonotone_toc_seek_is_bounded() {
     let d = f.duration.unwrap();
     let ch = f.channels as usize;
     let bytes = Rc::new(Cell::new(0));
-    let mut src = Counting { inner: MemorySource::new(&data), bytes: bytes.clone() };
+    let mut src = Counting {
+        inner: MemorySource::new(&data),
+        bytes: bytes.clone(),
+    };
     let mut win = vec![0u8; 4096];
     let mut s = Box::<Stream>::default();
     assert_eq!(s.open(&mut win, &mut src), Ok(()));
@@ -427,7 +515,11 @@ fn nonmonotone_toc_seek_is_bounded() {
     // fills are read; the longest frame of this file is 1,000 bytes or less.
     let read = bytes.get() - before;
     let frames = frame_offsets(&data);
-    let longest = frames.iter().map(|(_, h)| h.frame_len as u64).max().unwrap();
+    let longest = frames
+        .iter()
+        .map(|(_, h)| h.frame_len as u64)
+        .max()
+        .unwrap();
     assert!(read <= 21 * longest + 2 * 4096, "seek read {read} bytes");
     let mut got = 0;
     let mut buf = vec![0i16; 1152 * ch];
@@ -437,7 +529,10 @@ fn nonmonotone_toc_seek_is_bounded() {
             Ok(n) => got += n as u64,
         }
     }
-    assert!(got + t + 21 * spf >= f.count() as u64, "only {got} samples after seek {t}");
+    assert!(
+        got + t + 21 * spf >= f.count() as u64,
+        "only {got} samples after seek {t}"
+    );
 }
 
 #[test]
@@ -448,7 +543,11 @@ fn seek_into_long_zero_gap_continues() {
     data.extend(std::iter::repeat(0u8).take(80_000));
     data.extend_from_slice(&clean[at..]);
     let f = full(&data);
-    assert_eq!(f.count(), full(&clean).count(), "zeros between frames change nothing");
+    assert_eq!(
+        f.count(),
+        full(&clean).count(),
+        "zeros between frames change nothing"
+    );
     let t = 47_682;
     let mut o = Open::new(&data, 8192, false);
     assert_eq!(o.seek(t), Ok(()));
@@ -457,11 +556,18 @@ fn seek_into_long_zero_gap_continues() {
     // The CBR map knows nothing of the gap, so the numbering after the seek is not t's; but the
     // search crosses the gap and the output is the full decode's tail, from the frames after it
     // (the first two, starved by the reset, are dropped).
-    assert!(got.len() / ch + 31 * 1152 >= f.count(), "only {} samples after the seek", got.len() / ch);
+    assert!(
+        got.len() / ch + 31 * 1152 >= f.count(),
+        "only {} samples after the seek",
+        got.len() / ch
+    );
     // The filter bank starts from silence, so the first frame or two may differ.
     let tail = &f.pcm[f.pcm.len() - got.len()..];
     let settled = 2 * 1152 * ch;
-    assert!(got[settled..] == tail[settled..], "output after the seek is not the full output's tail");
+    assert!(
+        got[settled..] == tail[settled..],
+        "output after the seek is not the full output's tail"
+    );
 }
 
 /// R25: frames starved by a seek's decoder reset are not damaged, so they are not counted: the seek

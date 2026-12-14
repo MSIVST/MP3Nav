@@ -1,11 +1,11 @@
 mod common;
 
 use common::*;
-use mp3nav_core::header::{compatible, find_frame, parse_header, Header};
+use mp3nav_core::header::{Header, compatible, find_frame, parse_header};
 use mp3nav_core::stream::source::{MemorySource, Source};
 use mp3nav_core::stream::tags::{id3v2_len, trailing_tags_len};
 use mp3nav_core::stream::window::Window;
-use mp3nav_core::stream::xing::{parse, Xing};
+use mp3nav_core::stream::xing::{Xing, parse};
 
 fn pseudo_random(n: usize) -> Vec<u8> {
     let mut x: u64 = 0x2545_F491_4F6C_DD1D;
@@ -64,7 +64,10 @@ fn drain(src: &mut dyn Source, data: &[u8]) -> Vec<u8> {
 fn window_delivers_the_same_bytes_for_any_split() {
     let data = pseudo_random(20_000);
     assert_eq!(drain(&mut OneByte(MemorySource::new(&data)), &data), data);
-    assert_eq!(drain(&mut Ragged::new(MemorySource::new(&data)), &data), data);
+    assert_eq!(
+        drain(&mut Ragged::new(MemorySource::new(&data)), &data),
+        data
+    );
     assert_eq!(drain(&mut MemorySource::new(&data), &data), data);
 }
 
@@ -211,7 +214,15 @@ fn fixture(dir: &str, name: &str) -> Vec<u8> {
 #[test]
 fn xing_fields_of_fixtures() {
     let cases = [
-        ("container", "lame_cbr128_stereo", false, 78, 33_017, 576, 1_080),
+        (
+            "container",
+            "lame_cbr128_stereo",
+            false,
+            78,
+            33_017,
+            576,
+            1_080,
+        ),
         ("container", "lame_vbr2_joint", true, 78, 27_902, 576, 1_080),
         ("container", "lame_v5_mono_22k", true, 79, 7_231, 576, 828),
         ("stream", "lame_cbr128_crc", false, 40, 17_135, 576, 1_404),
@@ -219,7 +230,11 @@ fn xing_fields_of_fixtures() {
     for (dir, name, vbr, f, b, d, p) in cases {
         let (frame, h) = first_frame(&fixture(dir, name));
         let x = parse(&frame, &h).unwrap_or_else(|| panic!("{name}: no tag"));
-        assert_eq!((x.vbr, x.frames, x.bytes, x.delay, x.padding), (vbr, f, b, d, p), "{name}");
+        assert_eq!(
+            (x.vbr, x.frames, x.bytes, x.delay, x.padding),
+            (vbr, f, b, d, p),
+            "{name}"
+        );
         assert!(x.has_toc && x.lame, "{name}");
         assert!(x.toc.iter().any(|&t| t != 0), "{name}");
     }
@@ -259,7 +274,10 @@ fn xing_fields_outside_frame_are_absent() {
     assert_eq!(parse(&z, &h).unwrap().frames, 0);
     // Cut inside the LAME block (after the TOC and quality): the extension is absent, the
     // Xing fields before it still parse (plan 4, task 4).
-    let ext = frame.windows(4).position(|w| w == b"LAME").expect("LAME in the fixture");
+    let ext = frame
+        .windows(4)
+        .position(|w| w == b"LAME")
+        .expect("LAME in the fixture");
     let x = parse(&frame[..ext + 10], &h).unwrap();
     assert!(x.has_toc && !x.lame, "{x:?}");
     assert_eq!((x.frames, x.bytes, x.delay, x.padding), (78, 33_017, 0, 0));
@@ -291,7 +309,10 @@ fn xing_plain_offset_is_checked_before_crc_offset() {
 #[test]
 fn xing_encoder_ids() {
     let (frame, h) = first_frame(&fixture("container", "lame_cbr128_stereo"));
-    let ext = frame.windows(4).position(|w| w == b"LAME").expect("LAME in the fixture");
+    let ext = frame
+        .windows(4)
+        .position(|w| w == b"LAME")
+        .expect("LAME in the fixture");
     assert!(ext > 4 + h.side_info_len() + 16 + 100);
     for (id, lame) in [(b"Lavf", true), (b"Lavc", true), (b"XXXX", false)] {
         let mut f = frame.clone();
@@ -364,7 +385,11 @@ fn window_offsets_past_4_gib() {
     // wrap (plan 4, task 4).
     let data = pseudo_random(20_000);
     let base = (1u64 << 32) - 100;
-    let mut src = Based { data: &data, base, pos: base };
+    let mut src = Based {
+        data: &data,
+        base,
+        pos: base,
+    };
     let mut buf = [0u8; 4096];
     let mut w = Window::default();
     w.reset_at(base);
@@ -389,7 +414,10 @@ fn seek_past_end_source_ends_cleanly() {
     // A seekable source that accepts seeks past the end: skip lands there and the window is
     // simply at its end (plan 4, task 4).
     let data = pseudo_random(5000);
-    let mut src = SeekPastEnd { data: &data, pos: 0 };
+    let mut src = SeekPastEnd {
+        data: &data,
+        pos: 0,
+    };
     let mut buf = [0u8; 4096];
     let mut w = Window::default();
     w.reset_at(0);
@@ -409,7 +437,11 @@ fn window_skip_overflow_fails_cleanly() {
     let mut w = Window::default();
     w.reset_at(100);
     assert!(!w.skip(u64::MAX - 10, &mut buf, &mut src));
-    assert!(w.pos() >= 100 && w.pos() <= 100 + data.len() as u64, "pos {}", w.pos());
+    assert!(
+        w.pos() >= 100 && w.pos() <= 100 + data.len() as u64,
+        "pos {}",
+        w.pos()
+    );
 }
 
 #[test]

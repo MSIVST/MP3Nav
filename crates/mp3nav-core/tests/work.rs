@@ -81,7 +81,10 @@ fn zero_run_scan_is_linear_on_crafted_layouts() {
     ] {
         for window in [Stream::MIN_WINDOW, 8192] {
             let t = stream_calls(&data, window, Reads::Whole, &[], |call, w| {
-                assert!(w.scan <= 3 * w.bytes + 64 * w.cands, "{name} w{window} {call}: {w:?}");
+                assert!(
+                    w.scan <= 3 * w.bytes + 64 * w.cands,
+                    "{name} w{window} {call}: {w:?}"
+                );
                 assert_eq!(w.check(window), Ok(()), "{name} w{window} {call}: {w:?}");
             });
             println!(
@@ -92,10 +95,22 @@ fn zero_run_scan_is_linear_on_crafted_layouts() {
             // gives at least one rejected candidate or dropped frame (at the 4,096-byte window,
             // `alt`'s zeros run past the window's end, so its long headers are confirmed, R9,
             // and dropped as incompatible).
-            assert!(t.bytes >= data.len() as u64, "{name} w{window}: {} bytes", t.bytes);
-            assert!(t.scan >= data.len() as u64, "{name} w{window}: scan {}", t.scan);
+            assert!(
+                t.bytes >= data.len() as u64,
+                "{name} w{window}: {} bytes",
+                t.bytes
+            );
+            assert!(
+                t.scan >= data.len() as u64,
+                "{name} w{window}: scan {}",
+                t.scan
+            );
             let units = SHORT / unit.len() + 1;
-            assert!(t.cands + t.frames >= units as u64, "{name} w{window}: {} candidates", t.cands);
+            assert!(
+                t.cands + t.frames >= units as u64,
+                "{name} w{window}: {} candidates",
+                t.cands
+            );
         }
     }
 }
@@ -111,26 +126,56 @@ fn every_fixture_call_meets_the_invariants() {
             .filter(|p| p.extension().is_some_and(|x| x == "mp3"))
             .collect();
         v.sort();
-        damaged.extend(v.into_iter().map(|p| (format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()), p)));
+        damaged.extend(v.into_iter().map(|p| {
+            (
+                format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()),
+                p,
+            )
+        }));
     }
     let streams = stream_fixtures();
-    assert_eq!((streams.len(), damaged.len()), (25, 29), "stream fixtures (valid, container, stream; damaged)");
+    assert_eq!(
+        (streams.len(), damaged.len()),
+        (25, 29),
+        "stream fixtures (valid, container, stream; damaged)"
+    );
     let mut calls = 0;
     for (name, path) in streams.iter().chain(&damaged) {
         let data = read(path);
         for window in [4096, 8192] {
             for reads in [Reads::Whole, Reads::One] {
-                let t = stream_calls(&data, window, reads, &[1000, 30000, 4_000_000_000], |call, w| {
-                    assert_eq!(w.check(window), Ok(()), "{name} w{window} {reads:?} {call}: {w:?}");
-                });
+                let t = stream_calls(
+                    &data,
+                    window,
+                    reads,
+                    &[1000, 30000, 4_000_000_000],
+                    |call, w| {
+                        assert_eq!(
+                            w.check(window),
+                            Ok(()),
+                            "{name} w{window} {reads:?} {call}: {w:?}"
+                        );
+                    },
+                );
                 calls += t.calls;
             }
         }
     }
-    println!("stream: {} files, {calls} calls", streams.len() + damaged.len());
+    println!(
+        "stream: {} files, {calls} calls",
+        streams.len() + damaged.len()
+    );
 
     let mut frames = Vec::new();
-    for dir in ["valid", "container", "stream", "malformed", "fuzz", "cve", "is_topband"] {
+    for dir in [
+        "valid",
+        "container",
+        "stream",
+        "malformed",
+        "fuzz",
+        "cve",
+        "is_topband",
+    ] {
         let mut v: Vec<_> = std::fs::read_dir(fixtures().join(dir))
             .unwrap_or_else(|e| panic!("fixtures/{dir} readable: {e}"))
             .map(|e| e.unwrap().path())
@@ -192,9 +237,17 @@ fn compaction_is_bounded_at_the_end_of_the_input() {
         for window in [Stream::MIN_WINDOW, 8192] {
             for reads in [Reads::Whole, Reads::One] {
                 let t = stream_calls(data, window, reads, &[1000], |call, w| {
-                    assert_eq!(w.check(window), Ok(()), "{name} w{window} {reads:?} {call}: {w:?}");
+                    assert_eq!(
+                        w.check(window),
+                        Ok(()),
+                        "{name} w{window} {reads:?} {call}: {w:?}"
+                    );
                 });
-                assert!(t.cands >= 500, "{name} w{window} {reads:?}: {} candidates", t.cands);
+                assert!(
+                    t.cands >= 500,
+                    "{name} w{window} {reads:?}: {} candidates",
+                    t.cands
+                );
             }
         }
     }

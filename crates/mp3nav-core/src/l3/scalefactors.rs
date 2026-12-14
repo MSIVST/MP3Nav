@@ -17,7 +17,9 @@ pub struct Scalefactors {
 }
 
 /// Long-block pre-emphasis by band, applied when `preflag` is set (SPEC 4.2; band 21: 0).
-pub const PRETAB: [u8; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+pub const PRETAB: [u8; 22] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
+];
 
 /// MPEG-1 slen1 (bands 0-10 long, 0-5 short) and slen2 (the rest) by `scalefac_compress`.
 const SLEN1: [u8; 16] = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4];
@@ -87,16 +89,28 @@ pub fn read_lsf(br: &mut BitReader, gc: &GranuleChannel, intensity_right: bool) 
     let (rows, slen, preflag) = if intensity_right {
         let c = c >> 1;
         if c < 180 {
-            (&NR_OF_SFB[3], [c / 36, (c % 36) / 6, (c % 36) % 6, 0], false)
+            (
+                &NR_OF_SFB[3],
+                [c / 36, (c % 36) / 6, (c % 36) % 6, 0],
+                false,
+            )
         } else if c < 244 {
             let c = c - 180;
-            (&NR_OF_SFB[4], [(c % 64) >> 4, (c % 16) >> 2, c % 4, 0], false)
+            (
+                &NR_OF_SFB[4],
+                [(c % 64) >> 4, (c % 16) >> 2, c % 4, 0],
+                false,
+            )
         } else {
             let c = c - 244;
             (&NR_OF_SFB[5], [c / 3, c % 3, 0, 0], false)
         }
     } else if c < 400 {
-        (&NR_OF_SFB[0], [(c >> 4) / 5, (c >> 4) % 5, (c % 16) >> 2, c % 4], false)
+        (
+            &NR_OF_SFB[0],
+            [(c >> 4) / 5, (c >> 4) % 5, (c % 16) >> 2, c % 4],
+            false,
+        )
     } else if c < 500 {
         let c = c - 400;
         (&NR_OF_SFB[1], [(c >> 2) / 5, (c >> 2) % 5, c % 4, 0], false)
@@ -112,7 +126,10 @@ pub fn read_lsf(br: &mut BitReader, gc: &GranuleChannel, intensity_right: bool) 
         (true, false) => (&rows[1], 0, 0),
         (true, true) => (&rows[2], 6, 3),
     };
-    let mut sf = Scalefactors { preflag, ..Default::default() };
+    let mut sf = Scalefactors {
+        preflag,
+        ..Default::default()
+    };
     let long = sf.l.iter_mut().zip(sf.illegal_l.iter_mut()).take(n_long);
     let shorts = sf.s.iter_mut().take(12).skip(first_short).flatten();
     let illegal_shorts = sf.illegal_s.iter_mut().take(12).skip(first_short).flatten();

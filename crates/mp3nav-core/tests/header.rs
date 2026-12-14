@@ -6,23 +6,48 @@ use mp3nav_core::header::*;
 fn mpeg1_l3_128k() {
     let h = parse_header([0xFF, 0xFB, 0x90, 0x64]).unwrap();
     assert_eq!(
-        (h.version, h.layer, h.protected, h.bitrate, h.sample_rate, h.padding),
+        (
+            h.version,
+            h.layer,
+            h.protected,
+            h.bitrate,
+            h.sample_rate,
+            h.padding
+        ),
         (Version::Mpeg1, Layer::III, false, 128_000, 44_100, false)
     );
     assert_eq!(
-        (h.mode, h.mode_extension, h.frame_len, h.channels(), h.granules(), h.side_info_len()),
+        (
+            h.mode,
+            h.mode_extension,
+            h.frame_len,
+            h.channels(),
+            h.granules(),
+            h.side_info_len()
+        ),
         (Mode::JointStereo, 2, 417, 2, 2, 32)
     );
 }
 #[test]
 fn padding_adds_one() {
-    assert_eq!(parse_header([0xFF, 0xFB, 0x92, 0x64]).unwrap().frame_len, 418);
+    assert_eq!(
+        parse_header([0xFF, 0xFB, 0x92, 0x64]).unwrap().frame_len,
+        418
+    );
 }
 #[test]
 fn mpeg2_l3_mono() {
     let h = parse_header([0xFF, 0xF3, 0x48, 0xC4]).unwrap();
     assert_eq!(
-        (h.version, h.bitrate, h.sample_rate, h.frame_len, h.mode, h.side_info_len(), h.samples_per_frame()),
+        (
+            h.version,
+            h.bitrate,
+            h.sample_rate,
+            h.frame_len,
+            h.mode,
+            h.side_info_len(),
+            h.samples_per_frame()
+        ),
         (Version::Mpeg2, 32_000, 16_000, 144, Mode::Mono, 9, 576)
     );
     assert!(h.is_lsf());
@@ -37,17 +62,41 @@ fn mpeg25_l3() {
 }
 #[test]
 fn layer1_and_2_lengths() {
-    assert_eq!(parse_header([0xFF, 0xFF, 0x90, 0x00]).unwrap().frame_len, 312);
-    assert_eq!(parse_header([0xFF, 0xFD, 0xA0, 0x00]).unwrap().frame_len, 626);
+    assert_eq!(
+        parse_header([0xFF, 0xFF, 0x90, 0x00]).unwrap().frame_len,
+        312
+    );
+    assert_eq!(
+        parse_header([0xFF, 0xFD, 0xA0, 0x00]).unwrap().frame_len,
+        626
+    );
 }
 #[test]
 fn rejects() {
-    assert_eq!(parse_header([0xFF, 0x7B, 0x90, 0x64]), Err(HeaderError::NoSync));
-    assert_eq!(parse_header([0xFF, 0xEB, 0x90, 0x64]), Err(HeaderError::Reserved)); // version 01
-    assert_eq!(parse_header([0xFF, 0xF9, 0x90, 0x64]), Err(HeaderError::Reserved)); // layer 00
-    assert_eq!(parse_header([0xFF, 0xFB, 0x00, 0x64]), Err(HeaderError::FreeFormat));
-    assert_eq!(parse_header([0xFF, 0xFB, 0xF0, 0x64]), Err(HeaderError::BadBitrate));
-    assert_eq!(parse_header([0xFF, 0xFB, 0x9C, 0x64]), Err(HeaderError::BadSampleRate));
+    assert_eq!(
+        parse_header([0xFF, 0x7B, 0x90, 0x64]),
+        Err(HeaderError::NoSync)
+    );
+    assert_eq!(
+        parse_header([0xFF, 0xEB, 0x90, 0x64]),
+        Err(HeaderError::Reserved)
+    ); // version 01
+    assert_eq!(
+        parse_header([0xFF, 0xF9, 0x90, 0x64]),
+        Err(HeaderError::Reserved)
+    ); // layer 00
+    assert_eq!(
+        parse_header([0xFF, 0xFB, 0x00, 0x64]),
+        Err(HeaderError::FreeFormat)
+    );
+    assert_eq!(
+        parse_header([0xFF, 0xFB, 0xF0, 0x64]),
+        Err(HeaderError::BadBitrate)
+    );
+    assert_eq!(
+        parse_header([0xFF, 0xFB, 0x9C, 0x64]),
+        Err(HeaderError::BadSampleRate)
+    );
 }
 #[test]
 fn fixtures_chain() {
@@ -83,7 +132,11 @@ fn crc_fixture() {
             break;
         }
         assert!(h.protected, "frame {n} unprotected");
-        assert_eq!(crc_ok(&d[off..off + h.frame_len], &h), Some(true), "frame {n}");
+        assert_eq!(
+            crc_ok(&d[off..off + h.frame_len], &h),
+            Some(true),
+            "frame {n}"
+        );
         off += h.frame_len;
         n += 1;
     }

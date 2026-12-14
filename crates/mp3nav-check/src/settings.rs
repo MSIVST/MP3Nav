@@ -95,9 +95,18 @@ impl Settings {
 /// every stream input under (plan 4, task 2). Labels name the decoded settings.
 pub const FIXED_PREFIXES: [(&str, &[u8]); 6] = [
     ("8192/whole/seekable/cap1", &[0x03, 0x00]),
-    ("8192/whole/seekable/cap4608/seeks1000,30000,4e9", &[0x03, 0xF0, 0x7D, 0x00, 0xA6, 0x0E, 0xFE, 0xFF]),
+    (
+        "8192/whole/seekable/cap4608/seeks1000,30000,4e9",
+        &[0x03, 0xF0, 0x7D, 0x00, 0xA6, 0x0E, 0xFE, 0xFF],
+    ),
     ("4096/one/forward/cap1152", &[0x00, 0x25]),
-    ("4099/ragged/seekable/cap577/seek960", &[0x01, 0x52, 0x78, 0x00]),
-    ("6144/whole/seekable/cap4608/seeksMAX,16384", &[0x02, 0xB0, 0xFF, 0xFF, 0x00, 0x08]),
+    (
+        "4099/ragged/seekable/cap577/seek960",
+        &[0x01, 0x52, 0x78, 0x00],
+    ),
+    (
+        "6144/whole/seekable/cap4608/seeksMAX,16384",
+        &[0x02, 0xB0, 0xFF, 0xFF, 0x00, 0x08],
+    ),
     ("4096/ragged/seekable/cap577", &[0x00, 0x12]),
 ];

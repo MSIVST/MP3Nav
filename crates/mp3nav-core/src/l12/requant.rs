@@ -19,9 +19,5 @@ pub fn dequantize(v: u32, levels: u32, scf: u32) -> i32 {
     // 2^(1 - q) in Q26 from Q32: shift right by 5 + q.
     let shift = 5 + scf / 3;
     let mag = ((t + (1i64 << (shift - 1))) >> shift) as i32;
-    if n < 0 {
-        -mag
-    } else {
-        mag
-    }
+    if n < 0 { -mag } else { mag }
 }

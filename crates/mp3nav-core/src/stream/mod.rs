@@ -7,7 +7,7 @@ pub mod window;
 pub mod xing;
 
 use crate::decoder::Decoder;
-use crate::header::{compatible, find_frame, parse_header, Header};
+use crate::header::{Header, compatible, find_frame, parse_header};
 use source::Source;
 use window::Window;
 use xing::Xing;
@@ -218,12 +218,19 @@ impl Runs {
         if let Some(d) = self.runs.get_mut(i) {
             *d = r;
         }
-        self.open = if open { self.open | bit(i) } else { self.open & !bit(i) };
+        self.open = if open {
+            self.open | bit(i)
+        } else {
+            self.open & !bit(i)
+        };
     }
 
     /// Forgets the runs that end at or before `pos`: the search has passed them.
     fn drop_before(&mut self, pos: u64) {
-        let (k, n) = (self.live().partition_point(|r| r.end <= pos), self.n as usize);
+        let (k, n) = (
+            self.live().partition_point(|r| r.end <= pos),
+            self.n as usize,
+        );
         if k == 0 {
             return;
         }
@@ -299,7 +306,9 @@ impl Runs {
             known = known.min(limit);
             let from = known.saturating_sub(at) as usize;
             let to = limit.saturating_sub(at) as usize;
-            let zeros = rest.get(from..to).map_or(0, |z| z.iter().take_while(|&&b| b == 0).count());
+            let zeros = rest
+                .get(from..to)
+                .map_or(0, |z| z.iter().take_while(|&&b| b == 0).count());
             #[cfg(feature = "work")]
             {
                 self.compared += zeros as u64;
@@ -313,11 +322,25 @@ impl Runs {
                         let open = self.is_open(j);
                         self.remove(j);
                         if let Some(rk) = self.get(k) {
-                            self.set(k, Run { start: rk.start, end: rj.end }, open);
+                            self.set(
+                                k,
+                                Run {
+                                    start: rk.start,
+                                    end: rj.end,
+                                },
+                                open,
+                            );
                         }
                     }
                     None => {
-                        self.set(j, Run { start: at, end: rj.end }, self.is_open(j));
+                        self.set(
+                            j,
+                            Run {
+                                start: at,
+                                end: rj.end,
+                            },
+                            self.is_open(j),
+                        );
                         cur = Some(j);
                     }
                 }
@@ -329,10 +352,24 @@ impl Runs {
             match cur {
                 Some(k) => {
                     if let Some(rk) = self.get(k) {
-                        self.set(k, Run { start: rk.start, end: known }, open);
+                        self.set(
+                            k,
+                            Run {
+                                start: rk.start,
+                                end: known,
+                            },
+                            open,
+                        );
                     }
                 }
-                None if known.saturating_sub(at) >= RUN_MIN => self.insert(i, Run { start: at, end: known }, open),
+                None if known.saturating_sub(at) >= RUN_MIN => self.insert(
+                    i,
+                    Run {
+                        start: at,
+                        end: known,
+                    },
+                    open,
+                ),
                 None => {}
             }
             break;
@@ -349,9 +386,20 @@ impl Runs {
 /// `pos` is the source offset of `data[0]`. The zero run after the frame comes from `runs`
 /// (`Runs::zero_end`), which scans each byte once, plus fewer than 64 bytes per candidate; `seen`
 /// is the candidate's last answer, so that no byte is compared twice for it (SPEC 6.1 Limits).
-fn confirmed(data: &[u8], h: &Header, last: Last, pos: u64, runs: &mut Runs, seen: &mut u64) -> Option<bool> {
+fn confirmed(
+    data: &[u8],
+    h: &Header,
+    last: Last,
+    pos: u64,
+    runs: &mut Runs,
+    seen: &mut u64,
+) -> Option<bool> {
     let Some(rest) = data.get(h.frame_len..) else {
-        return if last == Last::More { None } else { Some(false) };
+        return if last == Last::More {
+            None
+        } else {
+            Some(false)
+        };
     };
     let at = pos.saturating_add(h.frame_len as u64);
     let zeros = (runs.zero_end(rest, at, seen).saturating_sub(at) as usize).min(rest.len());
@@ -406,7 +454,10 @@ impl Stream {
     /// Starts counting a call's work: B starts at the bytes held.
     #[cfg(feature = "work")]
     fn begin_work(&mut self) {
-        self.work = crate::work::Work { bytes: self.window.held(), ..Default::default() };
+        self.work = crate::work::Work {
+            bytes: self.window.held(),
+            ..Default::default()
+        };
         self.runs.compared = 0;
         self.window.begin_work();
     }
@@ -476,7 +527,9 @@ impl Stream {
             if len == 0 {
                 return Err(StreamError::Format);
             }
-            let tags = self.trailing_tags(win, src, len).ok_or(StreamError::Decode)?;
+            let tags = self
+                .trailing_tags(win, src, len)
+                .ok_or(StreamError::Decode)?;
             audio_end = Some(len - tags).filter(|&e| e != len);
         }
 
@@ -485,7 +538,9 @@ impl Stream {
             if self.window.data(win).len() < 10 {
                 self.window.fill(win, src);
             }
-            let Some(n) = tags::id3v2_len(self.window.data(win)) else { break };
+            let Some(n) = tags::id3v2_len(self.window.data(win)) else {
+                break;
+            };
             if !self.window.skip(n, win, src) {
                 return Err(StreamError::Format);
             }
@@ -510,7 +565,9 @@ impl Stream {
                 found = Some((len, None));
             }
         }
-        let Some((flen, end)) = found else { return Err(StreamError::Format) };
+        let Some((flen, end)) = found else {
+            return Err(StreamError::Format);
+        };
         self.audio_end = file_len.map_or(0, |len| end.unwrap_or(len));
         self.open_first_frame(win, src, flen, file_len.is_some())
     }
@@ -553,8 +610,16 @@ impl Stream {
         let x = &self.xing;
         let spf = u64::from(self.spf);
         let lame = x.lame;
-        let skip = if lame { u64::from(x.delay) + DECODER_DELAY } else { 0 };
-        let frames = if self.has_tag != 0 { u64::from(x.frames) } else { 0 };
+        let skip = if lame {
+            u64::from(x.delay) + DECODER_DELAY
+        } else {
+            0
+        };
+        let frames = if self.has_tag != 0 {
+            u64::from(x.frames)
+        } else {
+            0
+        };
 
         // 5. Joined files: a header where the tag's byte count ends, inside the audio range.
         if seekable && frames > 0 && x.bytes > 0 {
@@ -585,8 +650,14 @@ impl Stream {
                 if self.window.data(win).len() < 4 {
                     self.window.fill(win, src);
                 }
-                let head = self.window.data(win).get(..4).and_then(|w| <[u8; 4]>::try_from(w).ok());
-                let Some(g) = head.and_then(|w| parse_header(w).ok()).filter(|g| compatible(&h, g))
+                let head = self
+                    .window
+                    .data(win)
+                    .get(..4)
+                    .and_then(|w| <[u8; 4]>::try_from(w).ok());
+                let Some(g) = head
+                    .and_then(|w| parse_header(w).ok())
+                    .filter(|g| compatible(&h, g))
                 else {
                     break;
                 };
@@ -621,7 +692,9 @@ impl Stream {
         if frames > 0 && self.joined == 0 {
             let total = frames.saturating_mul(spf);
             if lame {
-                self.hi = total.saturating_add(DECODER_DELAY).saturating_sub(u64::from(x.padding));
+                self.hi = total
+                    .saturating_add(DECODER_DELAY)
+                    .saturating_sub(u64::from(x.padding));
             }
             self.duration = match lame {
                 true => self.hi.min(total).saturating_sub(skip),
@@ -646,7 +719,13 @@ impl Stream {
     /// frame must be confirmed (the seek's search). Otherwise frames not compatible with the first are consumed, counted
     /// and the reservoir is dropped.
     #[inline(never)]
-    fn locate(&mut self, win: &mut [u8], src: &mut dyn Source, opening: bool, after_junk: bool) -> Located {
+    fn locate(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        opening: bool,
+        after_junk: bool,
+    ) -> Located {
         let mut spent: u64 = 0;
         let mut junk = after_junk;
         loop {
@@ -739,12 +818,14 @@ impl Stream {
                 return c;
             }
             if have >= win.len() {
-                return confirmed(data, h, Last::Full, pos, &mut self.runs, &mut seen).unwrap_or(false);
+                return confirmed(data, h, Last::Full, pos, &mut self.runs, &mut seen)
+                    .unwrap_or(false);
             }
             self.window.fill(win, src);
             let data = self.window.data(win);
             if data.len() <= have {
-                return confirmed(data, h, Last::End, pos, &mut self.runs, &mut seen).unwrap_or(false);
+                return confirmed(data, h, Last::End, pos, &mut self.runs, &mut seen)
+                    .unwrap_or(false);
             }
         }
     }
@@ -753,7 +834,10 @@ impl Stream {
     /// `skipped` bytes before its result, which reads up to the first non-zero byte.
     #[cfg(feature = "work")]
     fn count_search(&mut self, visited: usize, skipped: &[u8]) {
-        let read = skipped.iter().position(|&b| b != 0).map_or(skipped.len(), |i| i + 1);
+        let read = skipped
+            .iter()
+            .position(|&b| b != 0)
+            .map_or(skipped.len(), |i| i + 1);
         self.work.scan += (visited + read) as u64;
     }
 
@@ -892,7 +976,12 @@ impl Stream {
     }
 
     #[inline(never)]
-    fn seek_to(&mut self, win: &mut [u8], src: &mut dyn Source, sample: u64) -> Result<(), StreamError> {
+    fn seek_to(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        sample: u64,
+    ) -> Result<(), StreamError> {
         let sample = self.duration().map_or(sample, |d| sample.min(d));
         self.dec.reset();
         (self.pcm_at, self.pcm_n, self.done, self.reset) = (0, 0, 0, 1);
@@ -917,7 +1006,9 @@ impl Stream {
         match self.locate(win, src, false, true) {
             Located::Frame(_) => {
                 // The floor bounds the walk to 21 frames, whatever the map says (R14a).
-                let k = self.landing_index(self.window.pos()).max((t / spf).saturating_sub(20));
+                let k = self
+                    .landing_index(self.window.pos())
+                    .max((t / spf).saturating_sub(20));
                 self.decoded = k.saturating_mul(spf);
                 self.done = 0;
                 // Pre-roll: whole frames before the one holding t are decoded and dropped.
@@ -968,10 +1059,14 @@ impl Stream {
     #[inline(never)]
     fn map_offset(&self, x: u64) -> u64 {
         let raw = if self.toc_map() {
-            let full = u64::from(self.xing.frames).saturating_mul(u64::from(self.spf)).max(1);
+            let full = u64::from(self.xing.frames)
+                .saturating_mul(u64::from(self.spf))
+                .max(1);
             let b = u64::from(self.xing.bytes);
             if x > full {
-                self.tag_off.saturating_add(b).saturating_add(self.rate_bytes(x - full))
+                self.tag_off
+                    .saturating_add(b)
+                    .saturating_add(self.rate_bytes(x - full))
             } else {
                 // Percent p = x * 100 / full, interpolated in 16-bit fixed point.
                 let p100 = x.saturating_mul(100);
@@ -979,7 +1074,8 @@ impl Stream {
                 let frac = (p100 % full).saturating_mul(65_536) / full;
                 let (t0, t1) = (self.toc_at(i) as i64, self.toc_at(i + 1) as i64);
                 let fp = (t0 * 65_536 + (t1 - t0) * frac as i64).max(0) as u64;
-                self.audio_start.saturating_add(fp.saturating_mul(self.audio_bytes()) >> 24)
+                self.audio_start
+                    .saturating_add(fp.saturating_mul(self.audio_bytes()) >> 24)
             }
         } else {
             self.audio_start.saturating_add(self.rate_bytes(x))
@@ -992,7 +1088,9 @@ impl Stream {
     fn landing_index(&self, off: u64) -> u64 {
         let spf = u64::from(self.spf).max(1);
         if self.cbr != 0 {
-            let num = off.saturating_sub(self.audio_start).saturating_mul(8 * u64::from(self.rate));
+            let num = off
+                .saturating_sub(self.audio_start)
+                .saturating_mul(8 * u64::from(self.rate));
             let den = spf.saturating_mul(u64::from(self.mean_bitrate)).max(1);
             return num.saturating_add(den / 2) / den;
         }
@@ -1022,7 +1120,11 @@ impl Stream {
     }
 
     pub fn channels(&self) -> u8 {
-        if self.state == CLOSED { 0 } else { self.channels }
+        if self.state == CLOSED {
+            0
+        } else {
+            self.channels
+        }
     }
 
     pub fn rate(&self) -> u32 {
@@ -1040,12 +1142,20 @@ impl Stream {
 
     /// The output position of the next sample `read` returns.
     pub fn tell(&self) -> u64 {
-        if self.state == CLOSED { 0 } else { self.next.saturating_sub(self.lo) }
+        if self.state == CLOSED {
+            0
+        } else {
+            self.next.saturating_sub(self.lo)
+        }
     }
 
     /// Frames dropped as damaged, incompatible or cut off by the end (SPEC 6.1, Read).
     pub fn skipped_frames(&self) -> u32 {
-        if self.state == CLOSED { 0 } else { self.skipped }
+        if self.state == CLOSED {
+            0
+        } else {
+            self.skipped
+        }
     }
 }
 
@@ -1107,11 +1217,19 @@ mod tests {
     fn header(rng: &mut Rng, family: Option<[u8; 4]>) -> [u8; 4] {
         loop {
             let w = match family {
-                Some(f) => [0xFF, f[1], (rng.range(1, 14) as u8) << 4 | (f[2] & 0x0C) | (rng.below(2) as u8) << 1, f[3]],
+                Some(f) => [
+                    0xFF,
+                    f[1],
+                    (rng.range(1, 14) as u8) << 4 | (f[2] & 0x0C) | (rng.below(2) as u8) << 1,
+                    f[3],
+                ],
                 None => {
                     let version = [0u8, 2, 3][rng.below(3)];
-                    let b1 = 0xE0 | version << 3 | (rng.range(1, 3) as u8) << 1 | rng.below(2) as u8;
-                    let b2 = (rng.range(1, 14) as u8) << 4 | (rng.below(3) as u8) << 2 | (rng.below(2) as u8) << 1;
+                    let b1 =
+                        0xE0 | version << 3 | (rng.range(1, 3) as u8) << 1 | rng.below(2) as u8;
+                    let b2 = (rng.range(1, 14) as u8) << 4
+                        | (rng.below(3) as u8) << 2
+                        | (rng.below(2) as u8) << 1;
                     [0xFF, b1, b2, (rng.below(4) as u8) << 6]
                 }
             };
@@ -1157,7 +1275,11 @@ mod tests {
     /// SPEC 6.1 Open step 3 by a plain scan of `data`, with no memory of earlier scans.
     fn plain(data: &[u8], h: &Header, last: Last) -> Option<bool> {
         let Some(rest) = data.get(h.frame_len..) else {
-            return if last == Last::More { None } else { Some(false) };
+            return if last == Last::More {
+                None
+            } else {
+                Some(false)
+            };
         };
         let next = &rest[rest.iter().take_while(|&&b| b == 0).count()..];
         if next.is_empty() {
@@ -1214,11 +1336,27 @@ mod tests {
     /// Searches `data` as `locate` does and confirms every candidate twice, through `confirm` and
     /// through `confirm_plain`, the two windows advancing in step and seeking as `seeks` says; the
     /// answers must be equal, and at most 47 runs held.
-    fn walk(data: &[u8], window: usize, sizes: &'static [usize], limit: Option<u64>, seeks: Seeks, rng: &mut Rng, st: &mut Stats) {
+    fn walk(
+        data: &[u8],
+        window: usize,
+        sizes: &'static [usize],
+        limit: Option<u64>,
+        seeks: Seeks,
+        rng: &mut Rng,
+        st: &mut Stats,
+    ) {
         let mut seeks = Some(seeks);
         let (mut win_a, mut win_b) = (vec![0u8; window], vec![0u8; window]);
-        let mut src_a = Chunked { inner: MemorySource::new(data), sizes, k: 0 };
-        let mut src_b = Chunked { inner: MemorySource::new(data), sizes, k: 0 };
+        let mut src_a = Chunked {
+            inner: MemorySource::new(data),
+            sizes,
+            k: 0,
+        };
+        let mut src_b = Chunked {
+            inner: MemorySource::new(data),
+            sizes,
+            k: 0,
+        };
         let mut s = Box::new(Stream::default());
         s.window.reset_at(0);
         s.window.set_limit(limit);
@@ -1229,7 +1367,10 @@ mod tests {
                 s.window.fill(&mut win_a, &mut src_a);
                 b.fill(&mut win_b, &mut src_b);
             }
-            assert_eq!((s.window.pos(), s.window.data(&win_a)), (b.pos(), b.data(&win_b)));
+            assert_eq!(
+                (s.window.pos(), s.window.data(&win_a)),
+                (b.pos(), b.data(&win_b))
+            );
             let data_a = s.window.data(&win_a);
             let Some((at, h)) = find_frame(data_a) else {
                 let n = data_a.len().saturating_sub(3);
@@ -1245,7 +1386,12 @@ mod tests {
             let pos = s.window.pos();
             let at = pos + h.frame_len as u64;
             st.undecided += usize::from(plain(b.data(&win_b), &h, Last::More).is_none());
-            if let Some(k) = s.runs.live().iter().position(|r| r.end > pos && r.start <= at && at < r.end) {
+            if let Some(k) = s
+                .runs
+                .live()
+                .iter()
+                .position(|r| r.end > pos && r.start <= at && at < r.end)
+            {
                 st.in_run += 1;
                 st.in_open += usize::from(s.runs.is_open(k));
             }
@@ -1253,17 +1399,25 @@ mod tests {
             st.most = st.most.max(s.runs.live().len());
             assert!(st.most <= 47, "{} runs held", st.most);
             let want = confirm_plain(&mut b, &mut win_b, &mut src_b, &h);
-            assert_eq!(got, want, "window {window}, reads {sizes:?}: candidate at {pos}, {h:?}");
+            assert_eq!(
+                got, want,
+                "window {window}, reads {sizes:?}: candidate at {pos}, {h:?}"
+            );
             st.total += 1;
             st.accepted += usize::from(got);
             let held = s.window.data(&win_a).len();
-            let step = if got && rng.below(2) == 0 && held >= h.frame_len { h.frame_len } else { 1 };
+            let step = if got && rng.below(2) == 0 && held >= h.frame_len {
+                h.frame_len
+            } else {
+                1
+            };
             s.window.consume(step);
             b.consume(step);
             let to = match seeks {
                 // Both windows move to an offset near the current one.
                 Some(Seeks::Random) if rng.below(100) == 0 => {
-                    let to = s.window.pos().saturating_sub(rng.below(3_000) as u64) + rng.below(3_000) as u64;
+                    let to = s.window.pos().saturating_sub(rng.below(3_000) as u64)
+                        + rng.below(3_000) as u64;
                     Some(to.min(data.len() as u64))
                 }
                 Some(Seeks::Back { at, to }) if s.window.pos() >= at => seeks.take().map(|_| to),
@@ -1277,8 +1431,14 @@ mod tests {
         }
     }
 
-    const CONFIGS: [(usize, &[usize]); 6] =
-        [(4096, WHOLE), (4096, ONE), (4096, RAGGED), (8192, WHOLE), (8192, ONE), (8192, RAGGED)];
+    const CONFIGS: [(usize, &[usize]); 6] = [
+        (4096, WHOLE),
+        (4096, ONE),
+        (4096, RAGGED),
+        (8192, WHOLE),
+        (8192, ONE),
+        (8192, RAGGED),
+    ];
 
     /// The zero-run memory changes the cost of confirming, never the answer (SPEC 6.1 Limits):
     /// seeded candidates through `confirm` against a plain scan of the same bytes, over one-byte,
@@ -1296,14 +1456,37 @@ mod tests {
             let data = input(&mut rng);
             let limit = (rng.below(4) == 0).then(|| rng.range(data.len() / 2, data.len()) as u64);
             let before = st.total;
-            walk(&data, window, sizes, limit, Seeks::Random, &mut rng, &mut st);
+            walk(
+                &data,
+                window,
+                sizes,
+                limit,
+                Seeks::Random,
+                &mut rng,
+                &mut st,
+            );
             per[c] += st.total - before;
         }
-        let Stats { total, accepted, undecided, in_run, in_open, most } = st;
+        let Stats {
+            total,
+            accepted,
+            undecided,
+            in_run,
+            in_open,
+            most,
+        } = st;
         println!("{total} candidates ({accepted} confirmed) in {files} inputs");
-        println!("{undecided} undecided at first, {in_run} in a remembered run ({in_open} open); at most {most} runs");
-        assert!(total >= 10_000 && accepted >= 500, "{total} candidates, {accepted} confirmed");
-        assert!(undecided >= 200 && in_run >= 1_000 && in_open >= 50, "{undecided} {in_run} {in_open}");
+        println!(
+            "{undecided} undecided at first, {in_run} in a remembered run ({in_open} open); at most {most} runs"
+        );
+        assert!(
+            total >= 10_000 && accepted >= 500,
+            "{total} candidates, {accepted} confirmed"
+        );
+        assert!(
+            undecided >= 200 && in_run >= 1_000 && in_open >= 50,
+            "{undecided} {in_run} {in_open}"
+        );
     }
 
     /// A header of the longest frame (MPEG-2.5 Layer II, 160 kbit/s, 8 kHz, padded: 2,881 B)
@@ -1341,11 +1524,23 @@ mod tests {
         let second = (data.len() - 100) / 2 + 2_000;
         let mut rng = Rng(7);
         for (window, sizes) in CONFIGS {
-            let back = Seeks::Back { at: (second + 44 * 65) as u64, to: 0 };
-            for seeks in [Seeks::Back { at: u64::MAX, to: 0 }, back] {
+            let back = Seeks::Back {
+                at: (second + 44 * 65) as u64,
+                to: 0,
+            };
+            for seeks in [
+                Seeks::Back {
+                    at: u64::MAX,
+                    to: 0,
+                },
+                back,
+            ] {
                 let mut st = Stats::default();
                 walk(&data, window, sizes, None, seeks, &mut rng, &mut st);
-                println!("window {window} reads {sizes:?}: {} candidates, at most {} runs", st.total, st.most);
+                println!(
+                    "window {window} reads {sizes:?}: {} candidates, at most {} runs",
+                    st.total, st.most
+                );
                 assert!(st.most >= 45, "{} runs at most", st.most);
             }
         }
@@ -1380,22 +1575,46 @@ mod tests {
     fn a_full_table_forgets_the_farthest_run() {
         let mut t = Runs::new();
         for k in 0..RUNS as u64 {
-            t.insert(k as usize, Run { start: 1000 * k + 100, end: 1000 * k + 200 }, k % 2 == 1);
+            t.insert(
+                k as usize,
+                Run {
+                    start: 1000 * k + 100,
+                    end: 1000 * k + 200,
+                },
+                k % 2 == 1,
+            );
         }
         assert_eq!(t.live().len(), RUNS);
         // A run between the first two: the last is forgotten, the rest move up one.
-        t.insert(1, Run { start: 500, end: 600 }, true);
+        t.insert(
+            1,
+            Run {
+                start: 500,
+                end: 600,
+            },
+            true,
+        );
         assert_eq!(t.live().len(), RUNS);
         assert_eq!((t.live()[1].start, t.is_open(1)), (500, true));
         assert_eq!((t.live()[2].start, t.is_open(2)), (1100, true));
         assert_eq!(t.live()[RUNS - 1].start, 1000 * (RUNS as u64 - 2) + 100);
         assert!(t.live().windows(2).all(|w| w[0].end <= w[1].start));
         // A run past the last one is not remembered.
-        t.insert(RUNS, Run { start: 1_000_000, end: 1_000_100 }, false);
+        t.insert(
+            RUNS,
+            Run {
+                start: 1_000_000,
+                end: 1_000_100,
+            },
+            false,
+        );
         assert_eq!(t.live()[RUNS - 1].start, 1000 * (RUNS as u64 - 2) + 100);
         // Runs that end at or before the search position are forgotten, the open bits move along.
         t.drop_before(1200);
-        assert_eq!((t.live().len(), t.live()[0].start, t.is_open(0)), (RUNS - 3, 2100, false));
+        assert_eq!(
+            (t.live().len(), t.live()[0].start, t.is_open(0)),
+            (RUNS - 3, 2100, false)
+        );
         assert_eq!((t.live()[1].start, t.is_open(1)), (3100, true));
     }
 }

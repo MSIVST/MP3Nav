@@ -8,7 +8,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use common::{stream_seek_all, Out, Reads};
+use common::{Out, Reads, stream_seek_all};
 use mp3nav_core::stream::StreamError;
 
 fn code(r: Result<usize, StreamError>) -> i32 {
@@ -30,16 +30,29 @@ fn usage() -> ! {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (Some(input), Some(output)) = (args.next(), args.next()) else { usage() };
-    let (mut window, mut capacity, mut reads, mut forward) = (8192usize, 1152usize, Reads::Whole, false);
+    let (Some(input), Some(output)) = (args.next(), args.next()) else {
+        usage()
+    };
+    let (mut window, mut capacity, mut reads, mut forward) =
+        (8192usize, 1152usize, Reads::Whole, false);
     let mut seek = None;
     while let Some(a) = args.next() {
-        let mut number = || args.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| usage());
+        let mut number = || {
+            args.next()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or_else(|| usage())
+        };
         match a.as_str() {
             "--window" => window = number(),
             "--capacity" => capacity = number(),
             "--forward" => forward = true,
-            "--seek" => seek = Some(args.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or_else(|| usage())),
+            "--seek" => {
+                seek = Some(
+                    args.next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or_else(|| usage()),
+                )
+            }
             "--reads" => {
                 reads = match args.next().as_deref() {
                     Some("whole") => Reads::Whole,

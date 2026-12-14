@@ -44,7 +44,10 @@ pub fn layer2_valid() -> Vec<PathBuf> {
 /// the next `,` or `}`, or through the `]` of an array.
 pub fn manifest_field<'a>(obj: &'a str, key: &str) -> &'a str {
     let tag = format!("\"{key}\":");
-    let at = obj.find(&tag).unwrap_or_else(|| panic!("manifest: no {key} in {obj}")) + tag.len();
+    let at = obj
+        .find(&tag)
+        .unwrap_or_else(|| panic!("manifest: no {key} in {obj}"))
+        + tag.len();
     let rest = obj[at..].trim_start();
     let end = match rest.starts_with('[') {
         true => rest.find(']').unwrap() + 1,
@@ -88,7 +91,11 @@ pub struct Run {
 
 pub fn decode_run(dec: &mut mp3nav_core::decoder::Decoder, data: &[u8]) -> Run {
     use mp3nav_core::decoder::DecodeError;
-    let mut run = Run { pcm: Vec::new(), frames: Vec::new(), calls: 0 };
+    let mut run = Run {
+        pcm: Vec::new(),
+        frames: Vec::new(),
+        calls: 0,
+    };
     let mut pcm = [0i16; 2 * 1152];
     let mut pos = 0;
     while pos < data.len() {
@@ -99,9 +106,14 @@ pub fn decode_run(dec: &mut mp3nav_core::decoder::Decoder, data: &[u8]) -> Run {
             assert!(d.used <= data.len() - pos);
             break;
         }
-        assert!(d.used >= 1 && d.used <= data.len() - pos, "used {} at {pos}", d.used);
+        assert!(
+            d.used >= 1 && d.used <= data.len() - pos,
+            "used {} at {pos}",
+            d.used
+        );
         if let Ok((n, info)) = d.result {
-            run.pcm.extend_from_slice(&pcm[..n * info.channels as usize]);
+            run.pcm
+                .extend_from_slice(&pcm[..n * info.channels as usize]);
         }
         run.frames.push((pos, d.result));
         pos += d.used;
@@ -319,7 +331,11 @@ pub fn source<'a>(data: &'a [u8], reads: Reads, forward: bool) -> Dyn<'a> {
         Reads::One => Box::new(OneByte(base)),
         Reads::Ragged => Box::new(Ragged::new(base)),
     };
-    Dyn(if forward { Box::new(ForwardOnly(Dyn(s))) } else { s })
+    Dyn(if forward {
+        Box::new(ForwardOnly(Dyn(s)))
+    } else {
+        s
+    })
 }
 
 /// Opens a stream over `data` and reads it to the end with `capacity` samples per channel per call.
@@ -366,7 +382,10 @@ pub fn stream_seek_all(
             match out.end {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    assert!(n <= capacity && n <= 1152, "read returned {n} for capacity {capacity}");
+                    assert!(
+                        n <= capacity && n <= 1152,
+                        "read returned {n} for capacity {capacity}"
+                    );
                     out.pcm.extend_from_slice(&buf[..n * s.channels() as usize]);
                 }
             }
@@ -392,7 +411,10 @@ pub fn stream_fixtures() -> Vec<(String, PathBuf)> {
             .collect();
         names.sort();
         for p in names {
-            v.push((format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()), p));
+            v.push((
+                format!("{dir}/{}", p.file_name().unwrap().to_string_lossy()),
+                p,
+            ));
         }
     }
     v

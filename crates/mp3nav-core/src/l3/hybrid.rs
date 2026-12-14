@@ -30,8 +30,8 @@ use core::ops::{Add, Neg, Sub};
 use crate::header::Header;
 use crate::l3::sideinfo::GranuleChannel;
 use crate::tables::imdct::{
-    CA, CS, NORMAL, POST6, POST18, PRE6, PRE18, ROT31, ROT62, SHORT, SQRT3_2_31, SQRT3_2_62,
-    START, STOP, W9, WIN31, WIN62,
+    CA, CS, NORMAL, POST6, POST18, PRE6, PRE18, ROT31, ROT62, SHORT, SQRT3_2_31, SQRT3_2_62, START,
+    STOP, W9, WIN31, WIN62,
 };
 use crate::tables::sfb;
 
@@ -92,7 +92,10 @@ impl Lane for i32 {
     fn rot(a: i32, b: i32, r: usize) -> (i32, i32) {
         let [c, s] = ROT31[r.min(ROT31.len() - 1)];
         let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
-        (((a * c + b * s + (1 << 30)) >> 31) as i32, ((b * c - a * s + (1 << 30)) >> 31) as i32)
+        (
+            ((a * c + b * s + (1 << 30)) >> 31) as i32,
+            ((b * c - a * s + (1 << 30)) >> 31) as i32,
+        )
     }
     fn win(self, w: usize, i: usize) -> i64 {
         (self as i64 * WIN31[w.min(SHORT)][i.min(35)] as i64 + (1 << 30)) >> 31
@@ -124,7 +127,10 @@ impl Lane for i64 {
     fn rot(a: i64, b: i64, r: usize) -> (i64, i64) {
         let [c, s] = ROT62[r.min(ROT62.len() - 1)];
         let (a, b, c, s) = (a as i128, b as i128, c as i128, s as i128);
-        (((a * c + b * s + (1 << 61)) >> 62) as i64, ((b * c - a * s + (1 << 61)) >> 62) as i64)
+        (
+            ((a * c + b * s + (1 << 61)) >> 62) as i64,
+            ((b * c - a * s + (1 << 61)) >> 62) as i64,
+        )
     }
     fn win(self, w: usize, i: usize) -> i64 {
         const S: u32 = 62 + WIDE_FRAC;
@@ -158,7 +164,11 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
     let mut v = [(L::ZERO, L::ZERO); 9];
     for (n, v) in v.iter_mut().enumerate() {
         let (a, b) = (L::load(x[2 * n]), L::load(x[17 - 2 * n]));
-        *v = if n == 0 { (a, b) } else { L::rot(a, b, PRE18 + n - 1) };
+        *v = if n == 0 {
+            (a, b)
+        } else {
+            L::rot(a, b, PRE18 + n - 1)
+        };
     }
     let mut a = [[(L::ZERO, L::ZERO); 3]; 3];
     for (n2, a) in a.iter_mut().enumerate() {
@@ -222,7 +232,11 @@ fn sat(v: i64) -> i32 {
 /// `get_mut` keeps the stage free of panics.
 fn put(out: &mut [[i32; 32]; 18], sb: usize, t: usize, v: i32) {
     if let Some(o) = out.get_mut(t).and_then(|row| row.get_mut(sb)) {
-        *o = if sb & t & 1 == 1 { v.saturating_neg() } else { v };
+        *o = if sb & t & 1 == 1 {
+            v.saturating_neg()
+        } else {
+            v
+        };
     }
 }
 

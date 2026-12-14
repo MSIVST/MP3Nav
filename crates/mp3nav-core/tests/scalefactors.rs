@@ -45,7 +45,10 @@ impl Rng {
 }
 
 fn gc_long(sfc: u16) -> GranuleChannel {
-    GranuleChannel { scalefac_compress: sfc, ..Default::default() }
+    GranuleChannel {
+        scalefac_compress: sfc,
+        ..Default::default()
+    }
 }
 
 fn gc_short(sfc: u16, mixed: bool) -> GranuleChannel {
@@ -85,13 +88,19 @@ fn sfb_tables_shape() {
 fn mpeg1_44k_long() {
     assert_eq!(
         sfb::long(&hdr_rate(44_100)),
-        &[0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576]
+        &[
+            0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342,
+            418, 576
+        ]
     );
 }
 
 #[test]
 fn mpeg1_44k_short() {
-    assert_eq!(sfb::short(&hdr_rate(44_100)), &[0, 4, 8, 12, 16, 22, 30, 40, 52, 66, 84, 106, 136, 192]);
+    assert_eq!(
+        sfb::short(&hdr_rate(44_100)),
+        &[0, 4, 8, 12, 16, 22, 30, 40, 52, 66, 84, 106, 136, 192]
+    );
 }
 
 /// Each rate selects its own table: anchor values where the ISO tables of neighbouring rates differ.
@@ -104,7 +113,10 @@ fn sfb_each_rate_selects_its_table() {
     assert_eq!((l(22_050)[12], s(22_050)[5]), (116, 24));
     assert_eq!((l(24_000)[12], s(24_000)[11]), (114, 136));
     assert_eq!((l(16_000)[12], s(16_000)[5]), (116, 26));
-    assert_eq!((l(8_000)[1], l(8_000)[17], s(8_000)[1], s(8_000)[9]), (12, 566, 8, 160));
+    assert_eq!(
+        (l(8_000)[1], l(8_000)[17], s(8_000)[1], s(8_000)[9]),
+        (12, 566, 8, 160)
+    );
     for r in [11_025, 12_000] {
         assert_eq!(l(r), l(22_050), "{r}");
         assert_eq!(s(r), s(16_000), "{r}");
@@ -124,7 +136,15 @@ fn lsf_partitions_sum() {
 #[test]
 fn mpeg1_long_roundtrip() {
     // scalefac_compress 12: slen1 = 3 for bands 0-10, slen2 = 2 for bands 11-20.
-    let want: Vec<u8> = (0..21u8).map(|b| if b < 11 { (b * 5 + 3) % 8 } else { (b * 3 + 1) % 4 }).collect();
+    let want: Vec<u8> = (0..21u8)
+        .map(|b| {
+            if b < 11 {
+                (b * 5 + 3) % 8
+            } else {
+                (b * 3 + 1) % 4
+            }
+        })
+        .collect();
     let mut w = BitWriter::new();
     start(&mut w);
     for (b, &v) in want.iter().enumerate() {
@@ -132,7 +152,13 @@ fn mpeg1_long_roundtrip() {
     }
     finish(&mut w);
     let mut br = BitReader::at(w.bytes(), LEAD as usize);
-    let sf = read_mpeg1(&mut br, &gc_long(12), &[false; 4], 0, &Scalefactors::default());
+    let sf = read_mpeg1(
+        &mut br,
+        &gc_long(12),
+        &[false; 4],
+        0,
+        &Scalefactors::default(),
+    );
     assert_eq!(&sf.l[..21], &want[..]);
     assert_eq!(sf.l[21], 0);
     assert_eq!(sf.s, [[0; 3]; 13]);
@@ -148,7 +174,9 @@ fn mpeg1_long_every_scalefac_compress() {
     let mut rng = Rng(0x1234_5678);
     for sfc in 0..16usize {
         let (s1, s2) = (SLEN1[sfc], SLEN2[sfc]);
-        let want: Vec<u8> = (0..21).map(|b| rng.val(if b < 11 { s1 } else { s2 })).collect();
+        let want: Vec<u8> = (0..21)
+            .map(|b| rng.val(if b < 11 { s1 } else { s2 }))
+            .collect();
         let mut w = BitWriter::new();
         start(&mut w);
         for (b, &v) in want.iter().enumerate() {
@@ -161,7 +189,11 @@ fn mpeg1_long_every_scalefac_compress() {
         let sf = read_mpeg1(&mut br, &gc, &[false; 4], 0, &Scalefactors::default());
         assert_eq!(&sf.l[..21], &want[..], "sfc {sfc}");
         assert_eq!(sf.l[21], 0, "sfc {sfc}");
-        assert_eq!(br.pos(), LEAD as usize + 11 * s1 as usize + 10 * s2 as usize, "sfc {sfc}");
+        assert_eq!(
+            br.pos(),
+            LEAD as usize + 11 * s1 as usize + 10 * s2 as usize,
+            "sfc {sfc}"
+        );
         assert_eq!(sf.preflag, gc.preflag, "sfc {sfc}");
     }
 }
@@ -170,7 +202,10 @@ fn mpeg1_long_every_scalefac_compress() {
 fn mpeg1_scfsi_reuses_granule0() {
     const GROUPS: [std::ops::Range<usize>; 4] = [0..6, 6..11, 11..16, 16..21];
     // Granule 0 values no 4-bit field can hold, so a copied band is distinguishable from a read one.
-    let prev = Scalefactors { l: std::array::from_fn(|b| 100 + b as u8), ..Default::default() };
+    let prev = Scalefactors {
+        l: std::array::from_fn(|b| 100 + b as u8),
+        ..Default::default()
+    };
     let mut rng = Rng(0xDEAD_BEEF);
     // scalefac_compress 15: slen1 = 4, slen2 = 3.
     let mut gc = gc_long(15);
@@ -203,7 +238,9 @@ fn mpeg1_scfsi_reuses_granule0() {
         // Granule 0 ignores scfsi and reads every group.
         let mut w = BitWriter::new();
         start(&mut w);
-        let want0: Vec<u8> = (0..21).map(|b| rng.val(if b < 11 { 4 } else { 3 })).collect();
+        let want0: Vec<u8> = (0..21)
+            .map(|b| rng.val(if b < 11 { 4 } else { 3 }))
+            .collect();
         for (b, &v) in want0.iter().enumerate() {
             w.put(v as u32, if b < 11 { 4 } else { 3 });
         }
@@ -211,13 +248,21 @@ fn mpeg1_scfsi_reuses_granule0() {
         let mut br = BitReader::at(w.bytes(), LEAD as usize);
         let sf = read_mpeg1(&mut br, &gc, &scfsi, 0, &prev);
         assert_eq!(&sf.l[..21], &want0[..], "gr 0, scfsi {scfsi:?}");
-        assert_eq!(br.pos(), LEAD as usize + 11 * 4 + 10 * 3, "gr 0, scfsi {scfsi:?}");
+        assert_eq!(
+            br.pos(),
+            LEAD as usize + 11 * 4 + 10 * 3,
+            "gr 0, scfsi {scfsi:?}"
+        );
     }
 }
 
 #[test]
 fn mpeg1_short_and_mixed_roundtrip() {
-    let prev = Scalefactors { l: [99; 22], s: [[99; 3]; 13], ..Default::default() };
+    let prev = Scalefactors {
+        l: [99; 22],
+        s: [[99; 3]; 13],
+        ..Default::default()
+    };
     let mut rng = Rng(0x0BAD_F00D);
     // Granule 1 with every scfsi bit set: short blocks ignore scfsi.
     for (sfc, mixed) in [(15u16, false), (11, true), (8, false), (4, true)] {
@@ -251,7 +296,11 @@ fn mpeg1_short_and_mixed_roundtrip() {
         let tag = format!("sfc {sfc} mixed {mixed}");
         assert_eq!(sf.l, want_l, "{tag}");
         assert_eq!(sf.s, want_s, "{tag}");
-        let expect_bits = if mixed { 17 * s1 + 18 * s2 } else { 18 * (s1 + s2) };
+        let expect_bits = if mixed {
+            17 * s1 + 18 * s2
+        } else {
+            18 * (s1 + s2)
+        };
         assert_eq!(bits, expect_bits as usize, "{tag}");
         assert_eq!(br.pos(), LEAD as usize + bits, "{tag}");
         assert_eq!(sf.illegal_l, [7; 22], "{tag}");
@@ -306,7 +355,11 @@ fn lsf_roundtrip_each_partition_row() {
     let mut rng = Rng(0x5EED_1234);
     for &(sfc, ist, row, slen, preflag) in &LSF_CASES {
         for (block, counts) in ISO_NR_OF_SFB[row].iter().enumerate() {
-            let gc = if block == 0 { gc_long(sfc) } else { gc_short(sfc, block == 2) };
+            let gc = if block == 0 {
+                gc_long(sfc)
+            } else {
+                gc_short(sfc, block == 2)
+            };
             let mut want_l = [0u8; 22];
             let mut want_s = [[0u8; 3]; 13];
             let mut ill_l = [0u8; 22];
@@ -322,7 +375,9 @@ fn lsf_roundtrip_each_partition_row() {
                     bits += n as usize;
                     match order.next().unwrap() {
                         Slot::L(b) => (want_l[b], ill_l[b]) = (v, ((1u32 << n) - 1) as u8),
-                        Slot::S(b, win) => (want_s[b][win], ill_s[b][win]) = (v, ((1u32 << n) - 1) as u8),
+                        Slot::S(b, win) => {
+                            (want_s[b][win], ill_s[b][win]) = (v, ((1u32 << n) - 1) as u8)
+                        }
                     }
                 }
             }

@@ -34,7 +34,11 @@ pub fn desc_unit() -> Vec<u8> {
 }
 
 fn build(unit: &[u8], len: usize) -> Vec<u8> {
-    let tone = super::read(super::fixtures().join("valid").join("m1_cbr128_stereo_tone.mp3"));
+    let tone = super::read(
+        super::fixtures()
+            .join("valid")
+            .join("m1_cbr128_stereo_tone.mp3"),
+    );
     let mut v = tone[..20_000].to_vec();
     for _ in 0..len / unit.len() + 1 {
         v.extend_from_slice(unit);

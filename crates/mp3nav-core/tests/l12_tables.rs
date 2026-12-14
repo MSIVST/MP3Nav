@@ -3,13 +3,21 @@ use mp3nav_core::header::*;
 use mp3nav_core::l12::requant::dequantize;
 use mp3nav_core::l12::tables::*;
 
-const A: [u32; 15] = [3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535];
-const B: [u32; 15] = [3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 65535];
+const A: [u32; 15] = [
+    3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535,
+];
+const B: [u32; 15] = [
+    3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 65535,
+];
 const C: [u32; 7] = [3, 5, 7, 9, 15, 31, 65535];
 const D: [u32; 3] = [3, 5, 65535];
-const E: [u32; 15] = [3, 5, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767];
+const E: [u32; 15] = [
+    3, 5, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767,
+];
 const F: [u32; 7] = [3, 5, 9, 15, 31, 63, 127];
-const G: [u32; 15] = [3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383];
+const G: [u32; 15] = [
+    3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383,
+];
 const H: [u32; 3] = [3, 5, 9];
 
 type Row = (&'static [u32], u32);
@@ -37,17 +45,34 @@ fn hdr(version: Version, sample_rate: u32, kbps: u32, mode: Mode) -> Header {
 }
 
 fn expand(runs: &[(Row, usize)]) -> Vec<Row> {
-    runs.iter().flat_map(|&(r, n)| std::iter::repeat(r).take(n)).collect()
+    runs.iter()
+        .flat_map(|&(r, n)| std::iter::repeat(r).take(n))
+        .collect()
 }
 
 #[test]
 fn layer2_rows_match_spec() {
     let cases: [(Header, Vec<Row>); 5] = [
-        (hdr(Version::Mpeg1, 44_100, 128, Mode::Stereo), expand(&[(RA, 3), (RB, 8), (RC, 12), (RD, 4)])),
-        (hdr(Version::Mpeg1, 44_100, 192, Mode::Stereo), expand(&[(RA, 3), (RB, 8), (RC, 12), (RD, 7)])),
-        (hdr(Version::Mpeg1, 44_100, 64, Mode::Stereo), expand(&[(RE, 2), (RF, 6)])),
-        (hdr(Version::Mpeg1, 32_000, 64, Mode::Stereo), expand(&[(RE, 2), (RF, 10)])),
-        (hdr(Version::Mpeg2, 24_000, 160, Mode::Stereo), expand(&[(RG, 4), (RF, 7), (RH, 19)])),
+        (
+            hdr(Version::Mpeg1, 44_100, 128, Mode::Stereo),
+            expand(&[(RA, 3), (RB, 8), (RC, 12), (RD, 4)]),
+        ),
+        (
+            hdr(Version::Mpeg1, 44_100, 192, Mode::Stereo),
+            expand(&[(RA, 3), (RB, 8), (RC, 12), (RD, 7)]),
+        ),
+        (
+            hdr(Version::Mpeg1, 44_100, 64, Mode::Stereo),
+            expand(&[(RE, 2), (RF, 6)]),
+        ),
+        (
+            hdr(Version::Mpeg1, 32_000, 64, Mode::Stereo),
+            expand(&[(RE, 2), (RF, 10)]),
+        ),
+        (
+            hdr(Version::Mpeg2, 24_000, 160, Mode::Stereo),
+            expand(&[(RG, 4), (RF, 7), (RH, 19)]),
+        ),
     ];
     for (h, rows) in &cases {
         let t = layer2_table(h);
@@ -97,7 +122,11 @@ fn layer2_table_selection() {
         (Mpeg25, 8_000, 8, Mono, 30),
     ];
     for (v, sr, kbps, m, want) in cases {
-        assert_eq!(layer2_table(&hdr(v, sr, kbps, m)).sblimit, want, "{v:?} {sr} {kbps} {m:?}");
+        assert_eq!(
+            layer2_table(&hdr(v, sr, kbps, m)).sblimit,
+            want,
+            "{v:?} {sr} {kbps} {m:?}"
+        );
     }
 }
 
@@ -121,32 +150,93 @@ fn quant_codewords() {
         }
         panic!("levels {levels} not found");
     };
-    assert_eq!(q(3), Quant { levels: 3, bits: 5, grouped: true });
-    assert_eq!(q(5), Quant { levels: 5, bits: 7, grouped: true });
-    assert_eq!(q(9), Quant { levels: 9, bits: 10, grouped: true });
+    assert_eq!(
+        q(3),
+        Quant {
+            levels: 3,
+            bits: 5,
+            grouped: true
+        }
+    );
+    assert_eq!(
+        q(5),
+        Quant {
+            levels: 5,
+            bits: 7,
+            grouped: true
+        }
+    );
+    assert_eq!(
+        q(9),
+        Quant {
+            levels: 9,
+            bits: 10,
+            grouped: true
+        }
+    );
     for k in 3..=16u32 {
         let l = (1 << k) - 1;
         // 3 and 5 levels are the only grouped rows besides 9; 2^k-1 for k >= 3 is ungrouped.
-        let rows_have = [&A[..], &B[..], &C[..], &D[..], &E[..], &F[..], &G[..], &H[..]]
-            .iter()
-            .any(|r| r.contains(&l));
+        let rows_have = [
+            &A[..],
+            &B[..],
+            &C[..],
+            &D[..],
+            &E[..],
+            &F[..],
+            &G[..],
+            &H[..],
+        ]
+        .iter()
+        .any(|r| r.contains(&l));
         if rows_have {
-            assert_eq!(q(l), Quant { levels: l, bits: k, grouped: false });
+            assert_eq!(
+                q(l),
+                Quant {
+                    levels: l,
+                    bits: k,
+                    grouped: false
+                }
+            );
         }
     }
 }
 
 #[test]
 fn layer1_quant_range() {
-    assert_eq!(layer1_quant(1), Some(Quant { levels: 3, bits: 2, grouped: false }));
-    assert_eq!(layer1_quant(14), Some(Quant { levels: 32767, bits: 15, grouped: false }));
+    assert_eq!(
+        layer1_quant(1),
+        Some(Quant {
+            levels: 3,
+            bits: 2,
+            grouped: false
+        })
+    );
+    assert_eq!(
+        layer1_quant(14),
+        Some(Quant {
+            levels: 32767,
+            bits: 15,
+            grouped: false
+        })
+    );
     assert_eq!(layer1_quant(0), None);
     assert_eq!(layer1_quant(15), None);
     assert_eq!(layer1_quant(16), None);
 }
 
 fn all_levels() -> Vec<(u32, Option<Quant>)> {
-    let mut v: Vec<u32> = [&A[..], &B[..], &C[..], &D[..], &E[..], &F[..], &G[..], &H[..]].concat();
+    let mut v: Vec<u32> = [
+        &A[..],
+        &B[..],
+        &C[..],
+        &D[..],
+        &E[..],
+        &F[..],
+        &G[..],
+        &H[..],
+    ]
+    .concat();
     v.extend((1..=14).map(|a| (1u32 << (a + 1)) - 1));
     v.sort();
     v.dedup();
@@ -164,12 +254,20 @@ fn dequantize_matches_f64() {
             9 => 10,
             _ => 0,
         };
-        let vmax = if grouped { (l - 1).max(((1u32 << bits) - 1) / (l * l)) } else { l };
+        let vmax = if grouped {
+            (l - 1).max(((1u32 << bits) - 1) / (l * l))
+        } else {
+            l
+        };
         for i in 0..=63u32 {
             for v in 0..=vmax {
-                let exact = (2.0 * v as f64 - (l as f64 - 1.0)) / l as f64 * 2f64.powf(1.0 - i as f64 / 3.0);
+                let exact = (2.0 * v as f64 - (l as f64 - 1.0)) / l as f64
+                    * 2f64.powf(1.0 - i as f64 / 3.0);
                 let got = dequantize(v, l, i) as f64 / one;
-                assert!((got - exact).abs() <= 4.0 / one, "v {v} L {l} i {i}: {got} vs {exact}");
+                assert!(
+                    (got - exact).abs() <= 4.0 / one,
+                    "v {v} L {l} i {i}: {got} vs {exact}"
+                );
             }
         }
     }

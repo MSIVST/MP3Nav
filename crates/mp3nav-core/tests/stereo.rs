@@ -22,8 +22,17 @@ fn hdr(ver: u8, sr: u8, ext: u8) -> Header {
 }
 
 /// All nine Layer III sample rates as (version bits, sample-rate index).
-const RATES: [(u8, u8); 9] =
-    [(3, 0), (3, 1), (3, 2), (2, 0), (2, 1), (2, 2), (0, 0), (0, 1), (0, 2)];
+const RATES: [(u8, u8); 9] = [
+    (3, 0),
+    (3, 1),
+    (3, 2),
+    (2, 0),
+    (2, 1),
+    (2, 2),
+    (0, 0),
+    (0, 1),
+    (0, 2),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Block {
@@ -39,7 +48,12 @@ fn gc_for(block: Block) -> GranuleChannel {
         Block::Short => (true, 2, false),
         Block::Mixed => (true, 2, true),
     };
-    GranuleChannel { window_switching, block_type, mixed_block, ..Default::default() }
+    GranuleChannel {
+        window_switching,
+        block_type,
+        mixed_block,
+        ..Default::default()
+    }
 }
 
 /// Deterministic xorshift.
@@ -113,7 +127,11 @@ fn code_line(c: Coding, l: f64, r: f64, lsf: bool, intensity_scale: bool) -> (f6
             (l * t / (1.0 + t), l / (1.0 + t))
         }
         Coding::Intensity(p) => {
-            let io: f64 = if intensity_scale { 0.5f64.sqrt() } else { 2f64.powf(-0.25) };
+            let io: f64 = if intensity_scale {
+                0.5f64.sqrt()
+            } else {
+                2f64.powf(-0.25)
+            };
             let p = p as i32;
             let (kl, kr) = if p == 0 {
                 (1.0, 1.0)
@@ -129,7 +147,11 @@ fn code_line(c: Coding, l: f64, r: f64, lsf: bool, intensity_scale: bool) -> (f6
 
 fn near(got: i32, want: f64, what: &dyn Fn() -> String) {
     let want = want.clamp(i32::MIN as f64, i32::MAX as f64);
-    assert!((got as f64 - want).abs() <= TOL, "{}: got {got}, want {want}", what());
+    assert!(
+        (got as f64 - want).abs() <= TOL,
+        "{}: got {got}, want {want}",
+        what()
+    );
 }
 
 /// One granule's stereo input: right-channel side info and scalefactors (intensity positions),
@@ -153,7 +175,14 @@ impl Case {
             illegal_s: [[ill; 3]; 13],
             ..Default::default()
         };
-        Case { h, block, gc: gc_for(block), sf, xr: [[0; 576]; 2], end: [576; 2] }
+        Case {
+            h,
+            block,
+            gc: gc_for(block),
+            sf,
+            xr: [[0; 576]; 2],
+            end: [576; 2],
+        }
     }
 
     fn lsf(&self) -> bool {
@@ -180,13 +209,26 @@ impl Case {
 
     /// Sets the intensity position of each long band b in `bands` to f(b).
     fn set_long(&mut self, bands: Range<usize>, mut f: impl FnMut(usize) -> u8) {
-        let l = self.sf.l.iter_mut().enumerate().take(bands.end).skip(bands.start);
+        let l = self
+            .sf
+            .l
+            .iter_mut()
+            .enumerate()
+            .take(bands.end)
+            .skip(bands.start);
         l.for_each(|(b, v)| *v = f(b));
     }
 
     /// Sets the intensity position of each short band b in `bands`, window w, to f(b, w).
     fn set_short(&mut self, bands: Range<usize>, mut f: impl FnMut(usize, usize) -> u8) {
-        for (b, row) in self.sf.s.iter_mut().enumerate().take(bands.end).skip(bands.start) {
+        for (b, row) in self
+            .sf
+            .s
+            .iter_mut()
+            .enumerate()
+            .take(bands.end)
+            .skip(bands.start)
+        {
             row.iter_mut().enumerate().for_each(|(w, v)| *v = f(b, w));
         }
     }
@@ -286,7 +328,11 @@ impl Case {
 
 /// Not intensity-coded: MS when the MS bit is on, else left as it is.
 fn fallback(ext: u8) -> Coding {
-    if ext & MS != 0 { Coding::Ms } else { Coding::Plain }
+    if ext & MS != 0 {
+        Coding::Ms
+    } else {
+        Coding::Plain
+    }
 }
 
 #[test]
@@ -303,8 +349,14 @@ fn ms_only() {
                     }
                 }
                 // Extremes: the sums and differences must saturate, never wrap.
-                let ext = [(i32::MIN, i32::MIN), (i32::MAX, i32::MAX), (i32::MIN, i32::MAX)];
-                let ext = ext.iter().chain(&[(i32::MAX, i32::MIN), (i32::MIN, 0), (0, i32::MIN)]);
+                let ext = [
+                    (i32::MIN, i32::MIN),
+                    (i32::MAX, i32::MAX),
+                    (i32::MIN, i32::MAX),
+                ];
+                let ext = ext
+                    .iter()
+                    .chain(&[(i32::MAX, i32::MIN), (i32::MIN, 0), (0, i32::MIN)]);
                 for (i, &(l, r)) in ext.enumerate() {
                     c.xr[0][i] = l;
                     c.xr[1][i] = r;
@@ -320,12 +372,25 @@ fn ms_only() {
                 // Joint stereo without the MS bit, and MS bits outside joint stereo: unchanged.
                 for h in [
                     hdr(v, s, 0),
-                    Header { mode: Mode::Stereo, mode_extension: 3, ..c.h },
-                    Header { mode: Mode::DualChannel, mode_extension: 3, ..c.h },
+                    Header {
+                        mode: Mode::Stereo,
+                        mode_extension: 3,
+                        ..c.h
+                    },
+                    Header {
+                        mode: Mode::DualChannel,
+                        mode_extension: 3,
+                        ..c.h
+                    },
                 ] {
                     let mut out = c.xr;
                     process(&h, &c.gc, &c.sf, &mut out, c.end);
-                    assert!(out == c.xr, "ms_only: {:?} ext {} changed", h.mode, h.mode_extension);
+                    assert!(
+                        out == c.xr,
+                        "ms_only: {:?} ext {} changed",
+                        h.mode,
+                        h.mode_extension
+                    );
                 }
             }
         }
@@ -350,7 +415,12 @@ fn mpeg1_intensity_each_position() {
                 c.expect(&out, long_lines(&c.h, b), fallback(ext), &what);
             }
             for b in 5..21 {
-                c.expect(&out, long_lines(&c.h, b), Coding::Intensity(c.sf.l[b]), &what);
+                c.expect(
+                    &out,
+                    long_lines(&c.h, b),
+                    Coding::Intensity(c.sf.l[b]),
+                    &what,
+                );
             }
             // Bands 5-20 carry every position 0-6.
             let mut seen = [false; 7];
@@ -380,7 +450,11 @@ fn mpeg1_illegal_position_7_falls_back() {
         c.sf.l[4] = 9;
         let out = c.run(&what);
         for b in 2..21 {
-            let want = if b % 2 == 0 { fallback(ext) } else { Coding::Intensity(c.sf.l[b]) };
+            let want = if b % 2 == 0 {
+                fallback(ext)
+            } else {
+                Coding::Intensity(c.sf.l[b])
+            };
             c.expect(&out, long_lines(&c.h, b), want, &what);
         }
         // The left channel of an illegal band keeps its signal.
@@ -389,12 +463,22 @@ fn mpeg1_illegal_position_7_falls_back() {
         // Short: position 7 in some windows of some bands.
         let mut c = Case::new(hdr(3, 1, ext), Block::Short);
         c.fill_left(&mut rng);
-        c.set_short(0..12, |b, w| if (b + w) % 3 == 0 { 7 } else { ((b + 2 * w) % 7) as u8 });
+        c.set_short(0..12, |b, w| {
+            if (b + w) % 3 == 0 {
+                7
+            } else {
+                ((b + 2 * w) % 7) as u8
+            }
+        });
         let out = c.run(&what);
         for b in 0..12 {
             for w in 0..3 {
                 let p = c.sf.s[b][w];
-                let want = if p == 7 { fallback(ext) } else { Coding::Intensity(p) };
+                let want = if p == 7 {
+                    fallback(ext)
+                } else {
+                    Coding::Intensity(p)
+                };
                 c.expect(&out, short_lines(&c.h, b, w), want, &what);
             }
         }
@@ -416,7 +500,12 @@ fn lsf_intensity_both_scales() {
                 c.set_long(3..21, |b| ((b - 3) % 15) as u8);
                 let out = c.run(&what);
                 for b in 3..21 {
-                    c.expect(&out, long_lines(&c.h, b), Coding::Intensity(c.sf.l[b]), &what);
+                    c.expect(
+                        &out,
+                        long_lines(&c.h, b),
+                        Coding::Intensity(c.sf.l[b]),
+                        &what,
+                    );
                 }
 
                 // Short: every window of bands 0-11 intensity-coded with is_pos 0-14.
@@ -456,7 +545,11 @@ fn lsf_intensity_illegal_position() {
                 };
                 // Every other band takes the illegal value, the rest a legal one.
                 let mut pos = |ill: u8, legal: bool| {
-                    if legal && ill != 0 { rng.below(ill as u32) as u8 } else { ill }
+                    if legal && ill != 0 {
+                        rng.below(ill as u32) as u8
+                    } else {
+                        ill
+                    }
                 };
                 let long = c.sf.l.iter_mut().zip(&mut c.sf.illegal_l).take(n_long);
                 for (b, (p, ill)) in long.enumerate() {
@@ -481,7 +574,11 @@ fn lsf_intensity_illegal_position() {
                 }
                 let out = c.run(&what);
                 let pick = |p: u8, ill: u8| {
-                    if p == ill { fallback(ext) } else { Coding::Intensity(p) }
+                    if p == ill {
+                        fallback(ext)
+                    } else {
+                        Coding::Intensity(p)
+                    }
                 };
                 for b in 0..n_long {
                     let want = pick(c.sf.l[b], c.sf.illegal_l[b]);
@@ -496,7 +593,10 @@ fn lsf_intensity_illegal_position() {
                     }
                 }
                 // The left channel is never zeroed (LSF factors lie in (0, 1]).
-                assert!((0..576).all(|i| out[0][i] != 0), "{what}: a zeroed left line");
+                assert!(
+                    (0..576).all(|i| out[0][i] != 0),
+                    "{what}: a zeroed left line"
+                );
                 // slen 0: is_pos 0 is the illegal value, so band 0 is not intensity-coded.
                 if n_long > 0 {
                     assert_eq!((c.sf.l[0], c.sf.illegal_l[0]), (0, 0));
@@ -543,7 +643,11 @@ fn intensity_starts_after_last_nonzero_right_line() {
             let band_of = |j: usize| (0..22).find(|&b| j < l[b + 1] as usize).unwrap();
             let first_is = last.map_or(0, |j| band_of(j) + 1);
             for b in 0..21 {
-                let want = if b < first_is { Coding::Ms } else { Coding::Intensity(c.sf.l[b]) };
+                let want = if b < first_is {
+                    Coding::Ms
+                } else {
+                    Coding::Intensity(c.sf.l[b])
+                };
                 c.expect(&out, long_lines(&h, b), want, &what);
             }
         }
@@ -613,7 +717,11 @@ fn short_block_intensity_per_window() {
             c2.fill_right(&mut rng, long_lines(&h, 1));
             let out = c2.run(&what);
             for b in 0..n_long {
-                let want = if b < 2 { fallback(ext) } else { Coding::Intensity(c2.sf.l[b]) };
+                let want = if b < 2 {
+                    fallback(ext)
+                } else {
+                    Coding::Intensity(c2.sf.l[b])
+                };
                 c2.expect(&out, long_lines(&h, b), want, &what);
             }
             for b in 3..12 {
@@ -643,7 +751,11 @@ fn top_band_takes_band_below_position() {
                 c.sf.l[21] = 5;
                 c.sf.illegal_l[21] = 2;
                 let out = c.run(&what);
-                let want = if coded { Coding::Intensity(pos20) } else { fallback(ext) };
+                let want = if coded {
+                    Coding::Intensity(pos20)
+                } else {
+                    fallback(ext)
+                };
                 c.expect(&out, long_lines(&c.h, 20), want, &what);
                 c.expect(&out, long_lines(&c.h, 21), want, &what);
             }
@@ -666,7 +778,11 @@ fn top_band_takes_band_below_position() {
                 let out = c.run(&what);
                 for w in 0..3 {
                     let p = c.sf.s[11][w];
-                    let want = if p == ill { fallback(ext) } else { Coding::Intensity(p) };
+                    let want = if p == ill {
+                        fallback(ext)
+                    } else {
+                        Coding::Intensity(p)
+                    };
                     c.expect(&out, short_lines(&c.h, 11, w), want, &what);
                     c.expect(&out, short_lines(&c.h, 12, w), want, &what);
                 }
@@ -692,7 +808,10 @@ fn top_band_not_intensity_when_band_below_is_below_bound() {
             c.sf.l[21] = 2;
             let out = c.run(&what);
             c.expect(&out, long_lines(&c.h, 21), fallback(ext), &what);
-            assert!(long_lines(&c.h, 21).all(|i| out[0][i] != 0), "{what}: zeroed left");
+            assert!(
+                long_lines(&c.h, 21).all(|i| out[0][i] != 0),
+                "{what}: zeroed left"
+            );
         }
 
         // Short and mixed: window 0 has a right line in sfb 11 and none in sfb 12; window 1's

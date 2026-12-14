@@ -16,7 +16,10 @@ pub struct Reservoir {
 
 impl Reservoir {
     pub const fn new() -> Self {
-        Reservoir { buf: [0; RESERVOIR_BYTES], len: 0 }
+        Reservoir {
+            buf: [0; RESERVOIR_BYTES],
+            len: 0,
+        }
     }
 
     /// Drop all held bytes; the next frames referencing history are starved.
@@ -34,7 +37,11 @@ impl Reservoir {
     /// `frame_main`. Returns `None` when less history than that is held; the bytes are still
     /// appended. A `frame_main` longer than `RESERVOIR_BYTES - 511` cannot occur in a valid
     /// stream; it drops all history, keeps its last `RESERVOIR_BYTES` bytes, and returns `None`.
-    pub fn push_frame(&mut self, main_data_begin: usize, frame_main: &[u8]) -> Option<Range<usize>> {
+    pub fn push_frame(
+        &mut self,
+        main_data_begin: usize,
+        frame_main: &[u8],
+    ) -> Option<Range<usize>> {
         let n = frame_main.len();
         if n > RESERVOIR_BYTES - MAX_HISTORY {
             let kept = n.min(RESERVOIR_BYTES);

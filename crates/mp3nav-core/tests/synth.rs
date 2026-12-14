@@ -41,7 +41,10 @@ impl Model {
         let n = (0..64)
             .map(|i| from_fn(|k| ((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0).cos()))
             .collect();
-        Model { v: vec![0.0; 1024], n }
+        Model {
+            v: vec![0.0; 1024],
+            n,
+        }
     }
 
     /// One slot of Q26 subband samples to 32 outputs, unrounded and unclamped, in LSB
@@ -60,7 +63,9 @@ impl Model {
             }
         }
         from_fn(|j| {
-            let sum: f64 = (0..16).map(|i| u[j + 32 * i] * D[j + 32 * i] as f64 / 65536.0).sum();
+            let sum: f64 = (0..16)
+                .map(|i| u[j + 32 * i] * D[j + 32 * i] as f64 / 65536.0)
+                .sum();
             sum * 32768.0
         })
     }
@@ -110,7 +115,10 @@ fn matches_annex_a() {
     let rms = (sum2 / n as f64).sqrt();
     println!("matches_annex_a: {n} samples, RMS {rms:.4}, max {max:.4}");
     assert!(n >= 40_000, "only {n} representable samples");
-    assert!(rms <= 0.30 && max <= 0.6, "RMS {rms}, max {max} over {n} samples");
+    assert!(
+        rms <= 0.30 && max <= 0.6,
+        "RMS {rms}, max {max} over {n} samples"
+    );
 }
 
 #[test]
@@ -170,10 +178,17 @@ fn bad_pcm_is_refused() {
         }
         let mut pcm = vec![JUNK; len];
         a.slot(&rng.slot(ONE / 4), &mut pcm, stride);
-        assert!(pcm.iter().all(|&p| p == JUNK), "len {len}, stride {stride}: written");
+        assert!(
+            pcm.iter().all(|&p| p == JUNK),
+            "len {len}, stride {stride}: written"
+        );
         for _ in 0..17 {
             let s = rng.slot(ONE / 4);
-            assert_eq!(run(&mut a, &s), run(&mut twin, &s), "len {len}, stride {stride}");
+            assert_eq!(
+                run(&mut a, &s),
+                run(&mut twin, &s),
+                "len {len}, stride {stride}"
+            );
         }
     }
 }
@@ -196,7 +211,10 @@ fn synth_saturates_not_wraps() {
             assert!(!flip, "sign flip at slot {t} sample {j}");
             // Beyond full scale the PCM is the limit of the exact value's sign; within, a rounding.
             let want = e.clamp(-32768.0, 32767.0);
-            assert!((p as f64 - want).abs() <= 0.6, "slot {t} sample {j}: {p}, exact {e}");
+            assert!(
+                (p as f64 - want).abs() <= 0.6,
+                "slot {t} sample {j}: {p}, exact {e}"
+            );
             count += saturated(p) as usize;
             prev = p;
         }
@@ -217,7 +235,10 @@ fn loud_slots_saturate_with_reference_sign() {
         let pcm = run(&mut synth, &s);
         for (j, (&p, &e)) in pcm.iter().zip(&model.slot(&s)).enumerate() {
             let want = e.clamp(-32768.0, 32767.0);
-            assert!((p as f64 - want).abs() <= 0.6, "slot {t} sample {j}: {p}, exact {e}");
+            assert!(
+                (p as f64 - want).abs() <= 0.6,
+                "slot {t} sample {j}: {p}, exact {e}"
+            );
         }
     }
     for _ in 0..64 {

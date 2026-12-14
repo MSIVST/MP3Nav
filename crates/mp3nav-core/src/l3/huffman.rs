@@ -38,7 +38,10 @@ pub fn decode(
         (start(r0 + 1), start(r0 + gc.region1_count as usize + 2))
     };
     let mut line = 0;
-    for (region_end, &t) in [r1.min(big), r2.min(big), big].into_iter().zip(&gc.table_select) {
+    for (region_end, &t) in [r1.min(big), r2.min(big), big]
+        .into_iter()
+        .zip(&gc.table_select)
+    {
         let root = lut_root(t);
         let lb = linbits(t) as u32;
         while line < region_end {
@@ -109,7 +112,11 @@ fn value(r: &mut BitReader, mut v: u32, linbits: u32) -> i32 {
     if v == 15 && linbits != 0 {
         v += r.read(linbits);
     }
-    if v != 0 && r.read(1) != 0 { -(v as i32) } else { v as i32 }
+    if v != 0 && r.read(1) != 0 {
+        -(v as i32)
+    } else {
+        v as i32
+    }
 }
 
 /// One count1 quad: codeword, then a sign bit for each non-zero value of v, w, x, y.

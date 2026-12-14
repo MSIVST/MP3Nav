@@ -11,12 +11,23 @@ use mp3nav_core::tables::{imdct, sfb};
 const TOL: f64 = 16.0;
 
 /// SPEC 4.2: the alias-reduction constants c_i.
-const C: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
+const C: [f64; 8] = [
+    -0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037,
+];
 
 /// (version bits, sample-rate index): all nine Layer III sample rates (3 MPEG-1, 2 MPEG-2,
 /// 0 MPEG-2.5; index 0, 1, 2).
-const RATES: [(u8, u8); 9] =
-    [(3, 0), (3, 1), (3, 2), (2, 0), (2, 1), (2, 2), (0, 0), (0, 1), (0, 2)];
+const RATES: [(u8, u8); 9] = [
+    (3, 0),
+    (3, 1),
+    (3, 2),
+    (2, 0),
+    (2, 1),
+    (2, 2),
+    (0, 0),
+    (0, 1),
+    (0, 2),
+];
 
 fn hdr(ver: u8, sr: u8) -> Header {
     parse_header([0xFF, 0xE3 | ver << 3, 0x10 | sr << 2, 0x00]).unwrap()
@@ -45,7 +56,13 @@ enum Kind {
     /// block_type 2 with mixed_block_flag.
     Mixed,
 }
-const KINDS: [Kind; 5] = [Kind::Normal, Kind::Start, Kind::Short, Kind::Stop, Kind::Mixed];
+const KINDS: [Kind; 5] = [
+    Kind::Normal,
+    Kind::Start,
+    Kind::Short,
+    Kind::Stop,
+    Kind::Mixed,
+];
 
 fn gc_for(kind: Kind) -> GranuleChannel {
     let (window_switching, block_type, mixed_block) = match kind {
@@ -55,7 +72,12 @@ fn gc_for(kind: Kind) -> GranuleChannel {
         Kind::Stop => (true, 3, false),
         Kind::Mixed => (true, 2, true),
     };
-    GranuleChannel { window_switching, block_type, mixed_block, ..Default::default() }
+    GranuleChannel {
+        window_switching,
+        block_type,
+        mixed_block,
+        ..Default::default()
+    }
 }
 
 /// Deterministic xorshift.
@@ -107,7 +129,11 @@ fn clamp(v: f64) -> f64 {
 /// Long subbands of a mixed block: 2, or 4 at MPEG-2.5 8 kHz (ruling R18). The short part then
 /// starts at short sfb 3, which the short band table must agree with.
 fn mixed_long_sb(h: &Header) -> usize {
-    let n = if h.version == Version::Mpeg25 && h.sample_rate == 8_000 { 4 } else { 2 };
+    let n = if h.version == Version::Mpeg25 && h.sample_rate == 8_000 {
+        4
+    } else {
+        2
+    };
     assert_eq!(18 * n, 3 * sfb::short(h)[3] as usize);
     n
 }
@@ -144,7 +170,10 @@ fn imdct_f64(x: &[f64]) -> Vec<f64> {
     (0..n)
         .map(|i| {
             let a = PI / (2 * n) as f64 * (2 * i + 1 + n / 2) as f64;
-            x.iter().enumerate().map(|(k, &v)| v * (a * (2 * k + 1) as f64).cos()).sum()
+            x.iter()
+                .enumerate()
+                .map(|(k, &v)| v * (a * (2 * k + 1) as f64).cos())
+                .sum()
         })
         .collect()
 }
@@ -158,7 +187,9 @@ struct Model {
 
 impl Model {
     fn new() -> Model {
-        Model { ov: [[0.0; 18]; 32] }
+        Model {
+            ov: [[0.0; 18]; 32],
+        }
     }
 
     /// One granule: out[t][sb] in Q26 units, clamped, frequency inversion included.
@@ -201,7 +232,11 @@ impl Model {
             let sub = &x[18 * sb..18 * sb + 18];
             let mut z = [0.0; 36];
             if sb < n_long {
-                let wk = if kind == Kind::Mixed { Kind::Normal } else { kind };
+                let wk = if kind == Kind::Mixed {
+                    Kind::Normal
+                } else {
+                    kind
+                };
                 for (i, v) in imdct_f64(sub).into_iter().enumerate() {
                     z[i] = v * window36(wk, i);
                 }
@@ -266,7 +301,11 @@ struct Pair {
 
 impl Pair {
     fn new(h: Header) -> Pair {
-        Pair { h, ov: [[0; 18]; 32], model: Model::new() }
+        Pair {
+            h,
+            ov: [[0; 18]; 32],
+            model: Model::new(),
+        }
     }
 
     /// One granule through both; asserts the match and returns (output, worst error).
@@ -278,7 +317,9 @@ impl Pair {
     ) -> ([[i32; 32]; 18], f64) {
         let got = run(xr, kind, &self.h, &mut self.ov);
         let want = self.model.granule(xr, &self.h, kind);
-        let worst = check(&got, &self.ov, &want, &self.model, &|| format!("{} {kind:?}", what()));
+        let worst = check(&got, &self.ov, &want, &self.model, &|| {
+            format!("{} {kind:?}", what())
+        });
         (got, worst)
     }
 }
@@ -286,7 +327,11 @@ impl Pair {
 /// Value an output sample takes from the overlap alone: frequency inversion of odd time samples
 /// in odd subbands, saturating.
 fn from_overlap(ov: &[[i32; 18]; 32], t: usize, sb: usize) -> i32 {
-    if sb % 2 == 1 && t % 2 == 1 { ov[sb][t].saturating_neg() } else { ov[sb][t] }
+    if sb % 2 == 1 && t % 2 == 1 {
+        ov[sb][t].saturating_neg()
+    } else {
+        ov[sb][t]
+    }
 }
 
 #[test]
@@ -311,7 +356,9 @@ fn long_block_matches_model() {
 fn start_short_stop_windows() {
     use Kind::*;
     let mut rng = Rng(0x2468_ACE0);
-    let seq = [Normal, Start, Short, Short, Stop, Normal, Start, Stop, Start, Short, Stop];
+    let seq = [
+        Normal, Start, Short, Short, Stop, Normal, Start, Stop, Start, Short, Stop,
+    ];
     let mut worst = 0.0f64;
     for (v, s) in RATES {
         let mut p = Pair::new(hdr(v, s));
@@ -353,7 +400,14 @@ fn mixed_block() {
 
         // Random spectra, mixed after mixed, long and short granules.
         let mut p = Pair::new(h);
-        let seq = [Kind::Mixed, Kind::Mixed, Kind::Normal, Kind::Mixed, Kind::Short, Kind::Mixed];
+        let seq = [
+            Kind::Mixed,
+            Kind::Mixed,
+            Kind::Normal,
+            Kind::Mixed,
+            Kind::Short,
+            Kind::Mixed,
+        ];
         for (g, kind) in seq.into_iter().enumerate() {
             for loud in [false, true] {
                 let xr = spectrum(&mut rng, loud);
@@ -367,8 +421,12 @@ fn mixed_block() {
             let mut xr = [0; 576];
             xr[line] = 1 << 26;
             let mut p = Pair::new(h);
-            let out = p.step(&xr, kind, &|| what(&format!("impulse at line {line}"))).0;
-            (0..32).filter(|&sb| (0..18).any(|t| out[t][sb] != 0) || p.ov[sb] != [0; 18]).collect()
+            let out = p
+                .step(&xr, kind, &|| what(&format!("impulse at line {line}")))
+                .0;
+            (0..32)
+                .filter(|&sb| (0..18).any(|t| out[t][sb] != 0) || p.ov[sb] != [0; 18])
+                .collect()
         };
         // Alias reduction runs between the long subbands (0/1; 1/2 and 2/3 too at 8 kHz) ...
         assert_eq!(reach(Kind::Mixed, 17), [0, 1], "{}", what("line 17"));
@@ -378,9 +436,24 @@ fn mixed_block() {
         }
         // ... but not between the long and the short part, as it would in a long block.
         let top = 18 * n - 1;
-        assert_eq!(reach(Kind::Mixed, top), [n - 1], "{}", what("top long line"));
-        assert_eq!(reach(Kind::Mixed, top + 1), [n], "{}", what("first short line"));
-        assert_eq!(reach(Kind::Normal, top), [n - 1, n], "{}", what("long block, top line"));
+        assert_eq!(
+            reach(Kind::Mixed, top),
+            [n - 1],
+            "{}",
+            what("top long line")
+        );
+        assert_eq!(
+            reach(Kind::Mixed, top + 1),
+            [n],
+            "{}",
+            what("first short line")
+        );
+        assert_eq!(
+            reach(Kind::Normal, top),
+            [n - 1, n],
+            "{}",
+            what("long block, top line")
+        );
 
         // The long part is not reordered: below the last alias span of the long part a mixed
         // block gives exactly what a normal long block gives.
@@ -393,7 +466,11 @@ fn mixed_block() {
         let long = run(&xr, Kind::Normal, &h, &mut ov_l);
         assert_eq!(mixed, long, "{}", what("long part"));
         assert_eq!(ov_m, ov_l, "{}", what("long part overlap"));
-        assert!(mixed.iter().any(|row| row[0] != 0), "{}", what("long part is silent"));
+        assert!(
+            mixed.iter().any(|row| row[0] != 0),
+            "{}",
+            what("long part is silent")
+        );
 
         // The short part is reordered: short sfb 3, window 0, first line is subband n, window 0,
         // which reaches z_6..z_17 only; the same line of window 1 reaches z_12..z_23 only.
@@ -402,14 +479,26 @@ fn mixed_block() {
             let mut xr = [0; 576];
             xr[line] = 1 << 26;
             let mut p = Pair::new(h);
-            let out = p.step(&xr, Kind::Mixed, &|| what(&format!("short window {w}"))).0;
+            let out = p
+                .step(&xr, Kind::Mixed, &|| what(&format!("short window {w}")))
+                .0;
             for sb in 0..32 {
                 for t in 0..18 {
                     let z = 6 * (w + 1);
                     let live_out = sb == n && t >= z;
                     let live_ov = sb == n && t + 18 < z + 12;
-                    assert_eq!(out[t][sb] != 0, live_out, "{} out {t} {sb}", what("short window"));
-                    assert_eq!(p.ov[sb][t] != 0, live_ov, "{} ov {sb} {t}", what("short window"));
+                    assert_eq!(
+                        out[t][sb] != 0,
+                        live_out,
+                        "{} out {t} {sb}",
+                        what("short window")
+                    );
+                    assert_eq!(
+                        p.ov[sb][t] != 0,
+                        live_ov,
+                        "{} ov {sb} {t}",
+                        what("short window")
+                    );
                 }
             }
         }
@@ -481,7 +570,10 @@ fn frequency_inversion() {
                 }
             }
         }
-        assert!(flipped > 100, "{kind:?}: only {flipped} large odd/odd outputs");
+        assert!(
+            flipped > 100,
+            "{kind:?}: only {flipped} large odd/odd outputs"
+        );
     }
 }
 
@@ -520,7 +612,10 @@ fn extremes_saturate_not_wrap() {
             for (name, f) in [
                 ("all MIN", (|_| i32::MIN) as fn(usize) -> i32),
                 ("all MAX", |_| i32::MAX),
-                ("alternating", |i| if i % 2 == 0 { i32::MAX } else { i32::MIN }),
+                (
+                    "alternating",
+                    |i| if i % 2 == 0 { i32::MAX } else { i32::MIN },
+                ),
                 ("pairs", |i| if i % 4 < 2 { -i32::MAX } else { i32::MAX }),
             ] {
                 let xr: [i32; 576] = core::array::from_fn(f);
@@ -552,7 +647,9 @@ fn extremes_saturate_not_wrap() {
                     let m = clamp((mag as f64 / cs).round()) as i32;
                     *x = if c >= 0.0 { m } else { -m };
                 }
-                Pair::new(h).step(&xr, Kind::Normal, &|| format!("long row {i} magnitude {mag}"));
+                Pair::new(h).step(&xr, Kind::Normal, &|| {
+                    format!("long row {i} magnitude {mag}")
+                });
             }
             // Short: output i of every 12-point IMDCT of every subband and window.
             for i in 0..12 {
@@ -561,7 +658,9 @@ fn extremes_saturate_not_wrap() {
                     let c = (PI / 24.0 * (2 * i + 7) as f64 * (2 * k + 1) as f64).cos();
                     if c >= 0.0 { mag } else { -mag }
                 });
-                Pair::new(h).step(&xr, Kind::Short, &|| format!("short row {i} magnitude {mag}"));
+                Pair::new(h).step(&xr, Kind::Short, &|| {
+                    format!("short row {i} magnitude {mag}")
+                });
             }
         }
     }

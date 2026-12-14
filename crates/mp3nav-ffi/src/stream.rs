@@ -90,7 +90,9 @@ impl Source for SrcState {
             if n > 0 {
                 // SAFETY: `mem` points to `mem_len` readable bytes (open's contract), mem_pos + n
                 // <= mem_len, and `buf` is the window, which the data does not overlap.
-                unsafe { ptr::copy_nonoverlapping(self.mem.add(self.mem_pos), buf.as_mut_ptr(), n) };
+                unsafe {
+                    ptr::copy_nonoverlapping(self.mem.add(self.mem_pos), buf.as_mut_ptr(), n)
+                };
                 self.mem_pos += n;
             }
             return n;
@@ -116,8 +118,13 @@ impl Source for SrcState {
                 _ => false,
             };
         }
-        let (true, Some(f)) = (self.has_len, self.seek) else { return false };
-        let Some(off) = i64::try_from(pos).ok().and_then(|p| self.base.checked_add(p)) else {
+        let (true, Some(f)) = (self.has_len, self.seek) else {
+            return false;
+        };
+        let Some(off) = i64::try_from(pos)
+            .ok()
+            .and_then(|p| self.base.checked_add(p))
+        else {
             return false;
         };
         // SAFETY: the callback is the caller's.
@@ -129,7 +136,9 @@ impl SrcState {
     /// Measures a callback source (SPEC 6.1, Source) and puts it back. `Err` = it could not be
     /// put back after it was moved.
     fn probe(&mut self) -> Result<(), ()> {
-        let (Some(seek), Some(tell)) = (self.seek, self.tell) else { return Ok(()) };
+        let (Some(seek), Some(tell)) = (self.seek, self.tell) else {
+            return Ok(());
+        };
         // SAFETY: the callbacks are the caller's.
         let base = unsafe { tell(self.ds) };
         if base < 0 {
@@ -202,7 +211,9 @@ unsafe fn stream_ref<'a>(s: *const StreamMem) -> Option<&'a Stream> {
 #[unsafe(no_mangle)]
 pub extern "C" fn mp3nav_memsize(window: usize) -> usize {
     let w = window.max(MP3NAV_MIN_WINDOW);
-    w.checked_next_multiple_of(8).and_then(|w| w.checked_add(FIXED)).unwrap_or(usize::MAX)
+    w.checked_next_multiple_of(8)
+        .and_then(|w| w.checked_add(FIXED))
+        .unwrap_or(usize::MAX)
 }
 
 /// Checks the arguments common to `open` and `open_memory`, zeroes the stream memory and sets the
@@ -210,7 +221,11 @@ pub extern "C" fn mp3nav_memsize(window: usize) -> usize {
 ///
 /// # Safety
 /// `out` is null or writable; `mem` is null or points to `memsize` writable bytes.
-unsafe fn prepare(out: *mut *mut StreamMem, mem: *mut c_void, memsize: usize) -> Option<*mut StreamMem> {
+unsafe fn prepare(
+    out: *mut *mut StreamMem,
+    mem: *mut c_void,
+    memsize: usize,
+) -> Option<*mut StreamMem> {
     if out.is_null()
         || !out.is_aligned()
         || mem.is_null()
@@ -271,7 +286,9 @@ pub unsafe extern "C" fn mp3nav_open(
         return MP3NAV_ERR_ARG;
     }
     // SAFETY: `out` and `mem` are as `prepare` needs (caller contract).
-    let Some(m) = (unsafe { prepare(out, mem, memsize) }) else { return MP3NAV_ERR_ARG };
+    let Some(m) = (unsafe { prepare(out, mem, memsize) }) else {
+        return MP3NAV_ERR_ARG;
+    };
     // SAFETY: `m` is prepared memory.
     let (_, src, _) = unsafe { parts(m) };
     (src.ds, src.read, src.seek, src.tell) = (datasource, cb.read, cb.seek, cb.tell);
@@ -298,7 +315,9 @@ pub unsafe extern "C" fn mp3nav_open_memory(
         return MP3NAV_ERR_ARG;
     }
     // SAFETY: `out` and `mem` are as `prepare` needs (caller contract).
-    let Some(m) = (unsafe { prepare(out, mem, memsize) }) else { return MP3NAV_ERR_ARG };
+    let Some(m) = (unsafe { prepare(out, mem, memsize) }) else {
+        return MP3NAV_ERR_ARG;
+    };
     // SAFETY: `m` is prepared memory.
     let (_, src, _) = unsafe { parts(m) };
     (src.mem, src.mem_len, src.is_mem) = (data.cast(), len, true);
@@ -314,7 +333,11 @@ pub unsafe extern "C" fn mp3nav_open_memory(
 /// `s` is null or a stream from `mp3nav_open*`; `pcm` is null or points to `capacity` x channels
 /// writable shorts (or 1,152 x channels, if that is fewer).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mp3nav_read(s: *mut mp3nav_stream, pcm: *mut c_short, capacity: c_int) -> c_int {
+pub unsafe extern "C" fn mp3nav_read(
+    s: *mut mp3nav_stream,
+    pcm: *mut c_short,
+    capacity: c_int,
+) -> c_int {
     if s.is_null() || !s.is_aligned() || pcm.is_null() || !pcm.is_aligned() || capacity < 1 {
         return MP3NAV_ERR_ARG;
     }
@@ -322,8 +345,11 @@ pub unsafe extern "C" fn mp3nav_read(s: *mut mp3nav_stream, pcm: *mut c_short, c
     let (stream, src, win) = unsafe { parts(s) };
     // A frame holds at most 1,152 samples per channel, so a bigger capacity changes nothing. The
     // channel count is 0 before a successful open: an empty slice, never one of unknown length.
-    let samples = (capacity.min(MP3NAV_MAX_FRAME) as usize).checked_mul(usize::from(stream.channels()));
-    let Some(samples) = samples else { return MP3NAV_ERR_ARG };
+    let samples =
+        (capacity.min(MP3NAV_MAX_FRAME) as usize).checked_mul(usize::from(stream.channels()));
+    let Some(samples) = samples else {
+        return MP3NAV_ERR_ARG;
+    };
     // SAFETY: `pcm` is non-null and aligned, and holds `samples` shorts (caller contract).
     let pcm = unsafe { slice::from_raw_parts_mut(pcm, samples) };
     match stream.read(win, src, pcm) {
@@ -398,7 +424,9 @@ pub unsafe extern "C" fn mp3nav_seek(s: *mut mp3nav_stream, sample: c_longlong) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mp3nav_tell(s: *const mp3nav_stream) -> c_longlong {
     // SAFETY: caller contract.
-    unsafe { stream_ref(s) }.map_or(0, |s| c_longlong::try_from(s.tell()).unwrap_or(c_longlong::MAX))
+    unsafe { stream_ref(s) }.map_or(0, |s| {
+        c_longlong::try_from(s.tell()).unwrap_or(c_longlong::MAX)
+    })
 }
 
 /// Frames dropped as damaged, incompatible or cut off.
@@ -460,8 +488,17 @@ pub unsafe extern "C" fn mp3nav_open_onstack(
     datasource: *mut c_void,
     cb: *const mp3nav_callbacks,
 ) -> c_int {
-    let Some(ros) = ros else { return MP3NAV_ERR_ARG };
-    let mut job = OpenJob { out, mem, memsize, datasource, cb, result: MP3NAV_ERR_ARG };
+    let Some(ros) = ros else {
+        return MP3NAV_ERR_ARG;
+    };
+    let mut job = OpenJob {
+        out,
+        mem,
+        memsize,
+        datasource,
+        cb,
+        result: MP3NAV_ERR_ARG,
+    };
     // SAFETY: `run_open` takes an `OpenJob`, which lives through the call.
     unsafe { ros(run_open, ptr::addr_of_mut!(job).cast(), stack, stack_words) };
     job.result
@@ -497,8 +534,15 @@ pub unsafe extern "C" fn mp3nav_read_onstack(
     pcm: *mut c_short,
     capacity: c_int,
 ) -> c_int {
-    let Some(ros) = ros else { return MP3NAV_ERR_ARG };
-    let mut job = ReadJob { s, pcm, capacity, result: MP3NAV_ERR_ARG };
+    let Some(ros) = ros else {
+        return MP3NAV_ERR_ARG;
+    };
+    let mut job = ReadJob {
+        s,
+        pcm,
+        capacity,
+        result: MP3NAV_ERR_ARG,
+    };
     // SAFETY: `run_read` takes a `ReadJob`, which lives through the call.
     unsafe { ros(run_read, ptr::addr_of_mut!(job).cast(), stack, stack_words) };
     job.result
@@ -532,8 +576,14 @@ pub unsafe extern "C" fn mp3nav_seek_onstack(
     s: *mut mp3nav_stream,
     sample: c_longlong,
 ) -> c_int {
-    let Some(ros) = ros else { return MP3NAV_ERR_ARG };
-    let mut job = SeekJob { s, sample, result: MP3NAV_ERR_ARG };
+    let Some(ros) = ros else {
+        return MP3NAV_ERR_ARG;
+    };
+    let mut job = SeekJob {
+        s,
+        sample,
+        result: MP3NAV_ERR_ARG,
+    };
     // SAFETY: `run_seek` takes a `SeekJob`, which lives through the call.
     unsafe { ros(run_seek, ptr::addr_of_mut!(job).cast(), stack, stack_words) };
     job.result
@@ -575,7 +625,12 @@ mod tests {
                 "container" => 8,
                 _ => 1,
             };
-            assert_eq!(names.len(), want, "fixtures/{dir} holds {} mp3 files", names.len());
+            assert_eq!(
+                names.len(),
+                want,
+                "fixtures/{dir} holds {} mp3 files",
+                names.len()
+            );
             for p in names {
                 let n = format!("{dir}/{}", p.file_name().unwrap().to_string_lossy());
                 v.push((n, std::fs::read(&p).unwrap()));
@@ -648,7 +703,11 @@ mod tests {
         // SAFETY: `p` has room for size * nmemb bytes and n is at most that.
         unsafe { ptr::copy_nonoverlapping(c.data.as_ptr().add(c.pos.get()), p.cast(), n) };
         c.pos.set(c.pos.get() + n);
-        if c.over_read && n == size * nmemb { n + 7 } else { n }
+        if c.over_read && n == size * nmemb {
+            n + 7
+        } else {
+            n
+        }
     }
 
     extern "C" fn cb_seek(ds: *mut c_void, off: i64, whence: c_int) -> c_int {
@@ -681,11 +740,21 @@ mod tests {
     }
 
     fn seekable() -> mp3nav_callbacks {
-        mp3nav_callbacks { read: Some(cb_read), seek: Some(cb_seek), close: None, tell: Some(cb_tell) }
+        mp3nav_callbacks {
+            read: Some(cb_read),
+            seek: Some(cb_seek),
+            close: None,
+            tell: Some(cb_tell),
+        }
     }
 
     fn forward_only() -> mp3nav_callbacks {
-        mp3nav_callbacks { read: Some(cb_read), seek: None, close: None, tell: None }
+        mp3nav_callbacks {
+            read: Some(cb_read),
+            seek: None,
+            close: None,
+            tell: None,
+        }
     }
 
     fn memory(window: usize) -> Vec<u64> {
@@ -703,7 +772,13 @@ mod tests {
         let mut s = SENTINEL as *mut mp3nav_stream;
         // SAFETY: as in `open_cb`; `data` outlives the stream.
         let r = unsafe {
-            mp3nav_open_memory(&mut s, mem.as_mut_ptr().cast(), mem.len() * 8, data.as_ptr().cast(), data.len())
+            mp3nav_open_memory(
+                &mut s,
+                mem.as_mut_ptr().cast(),
+                mem.len() * 8,
+                data.as_ptr().cast(),
+                data.len(),
+            )
         };
         (r, s)
     }
@@ -733,7 +808,11 @@ mod tests {
 
     impl<'a> Core<'a> {
         fn open(data: &'a [u8]) -> Core<'a> {
-            let mut c = Core { st: Box::default(), win: vec![0u8; 8192], src: MemorySource::new(data) };
+            let mut c = Core {
+                st: Box::default(),
+                win: vec![0u8; 8192],
+                src: MemorySource::new(data),
+            };
             c.st.open(&mut c.win, &mut c.src).expect("core open");
             c
         }
@@ -742,7 +821,10 @@ mod tests {
             let ch = self.st.channels() as usize;
             let (mut out, mut buf) = (Vec::new(), vec![0i16; 1152 * ch]);
             loop {
-                let n = self.st.read(&mut self.win, &mut self.src, &mut buf).expect("core read");
+                let n = self
+                    .st
+                    .read(&mut self.win, &mut self.src, &mut buf)
+                    .expect("core read");
                 if n == 0 {
                     return out;
                 }
@@ -769,7 +851,13 @@ mod tests {
     fn open_rejects_bad_arguments() {
         let data = fixture("valid/m1_cbr128_stereo_tone.mp3");
         let c = Cur::new(&data);
-        let (cb, no_read) = (seekable(), mp3nav_callbacks { read: None, ..seekable() });
+        let (cb, no_read) = (
+            seekable(),
+            mp3nav_callbacks {
+                read: None,
+                ..seekable()
+            },
+        );
         let mut m = memory(4096);
         let size = m.len() * 8;
         let p = m.as_mut_ptr().cast::<c_void>();
@@ -780,16 +868,31 @@ mod tests {
         // functions must reject those before touching them.
         unsafe {
             let nul: *mut c_void = ptr::null_mut();
-            assert_eq!(mp3nav_open(ptr::null_mut(), p, size, c.ds(), &cb), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open(ptr::null_mut(), p, size, c.ds(), &cb),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_open(po, nul, size, c.ds(), &cb), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open(po, p, size, c.ds(), ptr::null()), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open(po, p, size, c.ds(), ptr::null()),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_open(po, p, size, c.ds(), &no_read), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open(po, p.byte_add(4), size - 8, c.ds(), &cb), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open(po, p.byte_add(4), size - 8, c.ds(), &cb),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_open(po, p, size - 8, c.ds(), &cb), MP3NAV_ERR_ARG);
             let (d, n) = (data.as_ptr().cast::<c_void>(), data.len());
-            assert_eq!(mp3nav_open_memory(ptr::null_mut(), p, size, d, n), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open_memory(ptr::null_mut(), p, size, d, n),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_open_memory(po, nul, size, d, n), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open_memory(po, p.byte_add(4), size - 8, d, n), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open_memory(po, p.byte_add(4), size - 8, d, n),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_open_memory(po, p, size - 8, d, n), MP3NAV_ERR_ARG);
             assert_eq!(mp3nav_open_memory(po, p, size, nul, 5), MP3NAV_ERR_ARG);
             // No data at all is not a stream.
@@ -814,21 +917,41 @@ mod tests {
             let cb = seekable();
             for via_memory in [false, true] {
                 let mut m = memory(8192);
-                let (r, s) = if via_memory { open_mem(&mut m, &data) } else { open_cb(&mut m, &c, &cb) };
+                let (r, s) = if via_memory {
+                    open_mem(&mut m, &data)
+                } else {
+                    open_cb(&mut m, &c, &cb)
+                };
                 assert_eq!(r, MP3NAV_OK, "{name} open");
                 let mut core = Core::open(&data);
                 let what = format!("{name} memory={via_memory}");
                 // SAFETY: `s` is the stream just opened.
                 unsafe {
-                    assert_eq!(mp3nav_channels(s), c_int::from(core.st.channels()), "{what}");
+                    assert_eq!(
+                        mp3nav_channels(s),
+                        c_int::from(core.st.channels()),
+                        "{what}"
+                    );
                     assert_eq!(mp3nav_rate(s), core.st.rate() as c_long, "{what}");
-                    assert_eq!(mp3nav_duration(s), core.st.duration().map_or(-1, |d| d as i64), "{what}");
-                    assert_eq!(mp3nav_duration_exact(s), c_int::from(core.st.duration_exact()), "{what}");
+                    assert_eq!(
+                        mp3nav_duration(s),
+                        core.st.duration().map_or(-1, |d| d as i64),
+                        "{what}"
+                    );
+                    assert_eq!(
+                        mp3nav_duration_exact(s),
+                        c_int::from(core.st.duration_exact()),
+                        "{what}"
+                    );
                 }
                 assert_eq!(c_all(s), core.all(), "{what} pcm");
                 // SAFETY: as above.
                 unsafe {
-                    assert_eq!(mp3nav_skipped_frames(s), core.st.skipped_frames() as c_ulong, "{what}");
+                    assert_eq!(
+                        mp3nav_skipped_frames(s),
+                        core.st.skipped_frames() as c_ulong,
+                        "{what}"
+                    );
                     assert_eq!(mp3nav_tell(s), core.st.tell() as i64, "{what} tell");
                 }
                 let Some(half) = core.st.duration().map(|d| d / 2) else {
@@ -837,17 +960,31 @@ mod tests {
                     continue;
                 };
                 seeks += 1;
-                core.st.seek(&mut core.win, &mut core.src, half).expect("core seek");
+                core.st
+                    .seek(&mut core.win, &mut core.src, half)
+                    .expect("core seek");
                 // SAFETY: as above.
-                assert_eq!(unsafe { mp3nav_seek(s, half as i64) }, MP3NAV_OK, "{what} seek");
+                assert_eq!(
+                    unsafe { mp3nav_seek(s, half as i64) },
+                    MP3NAV_OK,
+                    "{what} seek"
+                );
                 // SAFETY: as above.
-                assert_eq!(unsafe { mp3nav_tell(s) }, core.st.tell() as i64, "{what} tell after seek");
+                assert_eq!(
+                    unsafe { mp3nav_tell(s) },
+                    core.st.tell() as i64,
+                    "{what} tell after seek"
+                );
                 assert_eq!(c_all(s), core.all(), "{what} pcm after seek");
                 // SAFETY: as above.
                 unsafe { mp3nav_close(s) };
             }
         }
-        assert_eq!(seeks, 2 * 25, "every fixture has a duration, so every one is seeked");
+        assert_eq!(
+            seeks,
+            2 * 25,
+            "every fixture has a duration, so every one is seeked"
+        );
     }
 
     /// The reference: what a plain memory source gives for `data`, and its duration.
@@ -959,18 +1096,36 @@ mod tests {
         let (r, s) = open_mem(&mut m, &data);
         assert_eq!(r, MP3NAV_OK);
         let c = Cur::new(&data);
-        let no_read = mp3nav_callbacks { read: None, ..seekable() };
+        let no_read = mp3nav_callbacks {
+            read: None,
+            ..seekable()
+        };
         let mut out = SENTINEL as *mut mp3nav_stream;
         let p = m.as_mut_ptr().cast::<c_void>();
         let (size, small) = (m.len() * 8, mp3nav_memsize(MP3NAV_MIN_WINDOW) - 8);
         // SAFETY: `p` is the live stream's memory; the calls must reject their arguments before
         // writing to it.
         unsafe {
-            assert_eq!(mp3nav_open(&mut out, p, size, c.ds(), &no_read), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open(&mut out, p, size, c.ds(), ptr::null()), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open(&mut out, p, small, c.ds(), &seekable()), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open_memory(&mut out, p, size, ptr::null(), 5), MP3NAV_ERR_ARG);
-            assert_eq!(mp3nav_open_memory(&mut out, p, small, data.as_ptr().cast(), data.len()), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_open(&mut out, p, size, c.ds(), &no_read),
+                MP3NAV_ERR_ARG
+            );
+            assert_eq!(
+                mp3nav_open(&mut out, p, size, c.ds(), ptr::null()),
+                MP3NAV_ERR_ARG
+            );
+            assert_eq!(
+                mp3nav_open(&mut out, p, small, c.ds(), &seekable()),
+                MP3NAV_ERR_ARG
+            );
+            assert_eq!(
+                mp3nav_open_memory(&mut out, p, size, ptr::null(), 5),
+                MP3NAV_ERR_ARG
+            );
+            assert_eq!(
+                mp3nav_open_memory(&mut out, p, small, data.as_ptr().cast(), data.len()),
+                MP3NAV_ERR_ARG
+            );
         }
         assert_eq!(out as usize, SENTINEL);
         assert!(c_all(s) == want, "the first stream still reads");
@@ -1041,7 +1196,12 @@ mod tests {
             assert_eq!(mp3nav_read(nul, pcm.as_mut_ptr(), 1152), MP3NAV_ERR_ARG);
             assert_eq!(mp3nav_seek(nul, 0), MP3NAV_ERR_ARG);
             assert_eq!(
-                (mp3nav_channels(nul), mp3nav_rate(nul), mp3nav_duration(nul), mp3nav_duration_exact(nul)),
+                (
+                    mp3nav_channels(nul),
+                    mp3nav_rate(nul),
+                    mp3nav_duration(nul),
+                    mp3nav_duration_exact(nul)
+                ),
                 (0, 0, -1, 0)
             );
             assert_eq!((mp3nav_tell(nul), mp3nav_skipped_frames(nul)), (0, 0));
@@ -1066,7 +1226,10 @@ mod tests {
             assert!(mp3nav_read(s, pcm.as_mut_ptr(), 1152) > 0);
             pcm.fill(0x7777);
             assert_eq!(mp3nav_read(s, pcm.as_mut_ptr(), 100), 100);
-            assert!(pcm[200..].iter().all(|&v| v == 0x7777), "wrote past capacity x channels");
+            assert!(
+                pcm[200..].iter().all(|&v| v == 0x7777),
+                "wrote past capacity x channels"
+            );
             // A negative seek clamps to 0, and a huge one to the duration.
             assert_eq!(mp3nav_seek(s, -50), MP3NAV_OK);
             assert_eq!(mp3nav_tell(s), 0);
@@ -1084,7 +1247,12 @@ mod tests {
         static CALLS: RefCell<Vec<(usize, c_ulong)>> = const { RefCell::new(Vec::new()) };
     }
 
-    unsafe extern "C" fn test_ros(job: JobFn, arg: *mut c_void, stack: *mut c_void, words: c_ulong) {
+    unsafe extern "C" fn test_ros(
+        job: JobFn,
+        arg: *mut c_void,
+        stack: *mut c_void,
+        words: c_ulong,
+    ) {
         CALLS.with(|c| c.borrow_mut().push((stack.addr(), words)));
         // SAFETY: the job and its argument come from the function under test.
         unsafe { job(arg) };
@@ -1109,7 +1277,18 @@ mod tests {
         let mut b = SENTINEL as *mut mp3nav_stream;
         calls();
         // SAFETY: same arguments as `open_cb`.
-        let rb = unsafe { mp3nav_open_onstack(ros, sp, words, &mut b, mb.as_mut_ptr().cast(), mb.len() * 8, c2.ds(), &cb) };
+        let rb = unsafe {
+            mp3nav_open_onstack(
+                ros,
+                sp,
+                words,
+                &mut b,
+                mb.as_mut_ptr().cast(),
+                mb.len() * 8,
+                c2.ds(),
+                &cb,
+            )
+        };
         assert_eq!((rb, calls()), (ra, want_call.clone()));
         assert_eq!(ra, MP3NAV_OK);
         // SAFETY: `a` and `b` are open streams over the same data.
@@ -1121,37 +1300,87 @@ mod tests {
                 assert_eq!((nb, calls()), (na, want_call.clone()));
                 assert!(na > 0 && pa == pb);
             }
-            let (na, nb) = (mp3nav_seek(a, 30_000), mp3nav_seek_onstack(ros, sp, words, b, 30_000));
+            let (na, nb) = (
+                mp3nav_seek(a, 30_000),
+                mp3nav_seek_onstack(ros, sp, words, b, 30_000),
+            );
             assert_eq!((nb, calls()), (na, want_call.clone()));
             assert_eq!(na, MP3NAV_OK);
             assert_eq!(mp3nav_tell(a), mp3nav_tell(b));
             assert_eq!(c_all(a), c_all(b));
             // Without a runner there is no call.
             let mut out = SENTINEL as *mut mp3nav_stream;
-            let r = mp3nav_open_onstack(None, sp, words, &mut out, mb.as_mut_ptr().cast(), mb.len() * 8, c2.ds(), &cb);
+            let r = mp3nav_open_onstack(
+                None,
+                sp,
+                words,
+                &mut out,
+                mb.as_mut_ptr().cast(),
+                mb.len() * 8,
+                c2.ds(),
+                &cb,
+            );
             assert_eq!((r, out as usize), (MP3NAV_ERR_ARG, SENTINEL));
-            assert_eq!(mp3nav_read_onstack(None, sp, words, b, pb.as_mut_ptr(), 1152), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_read_onstack(None, sp, words, b, pb.as_mut_ptr(), 1152),
+                MP3NAV_ERR_ARG
+            );
             assert_eq!(mp3nav_seek_onstack(None, sp, words, b, 0), MP3NAV_ERR_ARG);
             assert!(calls().is_empty());
         }
 
         // The frame decoder.
         let mp3 = fixture("valid/m1_cbr128_stereo_tone.mp3");
-        let (mut da, mut db) = (vec![0u64; size_of::<Decoder>() / 8 + 1], vec![0u64; size_of::<Decoder>() / 8 + 1]);
-        let (dpa, dpb) = (da.as_mut_ptr().cast::<Decoder>(), db.as_mut_ptr().cast::<Decoder>());
+        let (mut da, mut db) = (
+            vec![0u64; size_of::<Decoder>() / 8 + 1],
+            vec![0u64; size_of::<Decoder>() / 8 + 1],
+        );
+        let (dpa, dpb) = (
+            da.as_mut_ptr().cast::<Decoder>(),
+            db.as_mut_ptr().cast::<Decoder>(),
+        );
         let (mut pa, mut pb) = (vec![0i16; 2304], vec![0i16; 2304]);
         let (mut ua, mut ub) = (0usize, 0usize);
-        let (mut ia, mut ib) = (crate::mp3nav_frame_info::default(), crate::mp3nav_frame_info::default());
+        let (mut ia, mut ib) = (
+            crate::mp3nav_frame_info::default(),
+            crate::mp3nav_frame_info::default(),
+        );
         // SAFETY: zeroed memory is a fresh decoder; the buffers are big enough.
         unsafe {
-            let na = crate::mp3nav_frame_decode(dpa, mp3.as_ptr(), mp3.len(), &mut ua, pa.as_mut_ptr(), 2304, &mut ia);
+            let na = crate::mp3nav_frame_decode(
+                dpa,
+                mp3.as_ptr(),
+                mp3.len(),
+                &mut ua,
+                pa.as_mut_ptr(),
+                2304,
+                &mut ia,
+            );
             let nb = crate::mp3nav_frame_decode_onstack(
-                ros, sp, words, dpb, mp3.as_ptr(), mp3.len(), &mut ub, pb.as_mut_ptr(), 2304, &mut ib,
+                ros,
+                sp,
+                words,
+                dpb,
+                mp3.as_ptr(),
+                mp3.len(),
+                &mut ub,
+                pb.as_mut_ptr(),
+                2304,
+                &mut ib,
             );
             assert_eq!((nb, calls()), (na, want_call));
             assert!(na > 0 && pa == pb && ua == ub && ia == ib);
             let r = crate::mp3nav_frame_decode_onstack(
-                None, sp, words, dpb, mp3.as_ptr(), mp3.len(), &mut ub, pb.as_mut_ptr(), 2304, &mut ib,
+                None,
+                sp,
+                words,
+                dpb,
+                mp3.as_ptr(),
+                mp3.len(),
+                &mut ub,
+                pb.as_mut_ptr(),
+                2304,
+                &mut ib,
             );
             assert_eq!(r, crate::MP3NAV_FRAME_ARG);
         }
@@ -1187,11 +1416,17 @@ int (*q4)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_frame_dec *, con
 "#;
         let alone = ["mp3nav_rs.h", "mp3nav_rs_onstack.h", "mp3nav_rs_frame.h"];
         let all = "#include \"mp3nav_rs_frame.h\"\n#include \"mp3nav_rs.h\"\n#include \"mp3nav_rs_onstack.h\"\n";
-        let mut sources: Vec<String> = alone.iter().map(|h| format!("#include <stddef.h>\n#include \"{h}\"\n")).collect();
+        let mut sources: Vec<String> = alone
+            .iter()
+            .map(|h| format!("#include <stddef.h>\n#include \"{h}\"\n"))
+            .collect();
         sources.push(format!("#include <stddef.h>\n{all}{checks}"));
         let mut checked = 0;
         // (compiler, flags, whether the source may use the C-only checks)
-        for (cc, flags, c_only) in [("cc", ["-x", "c", "-std=c11"], true), ("c++", ["-x", "c++", "-std=c++11"], false)] {
+        for (cc, flags, c_only) in [
+            ("cc", ["-x", "c", "-std=c11"], true),
+            ("c++", ["-x", "c++", "-std=c++11"], false),
+        ] {
             for text in &sources {
                 if !c_only && text.contains("_Static_assert") {
                     continue;
@@ -1208,9 +1443,14 @@ int (*q4)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_frame_dec *, con
                     println!("headers_compile: no `{cc}` on PATH; its check is SKIPPED");
                     break;
                 };
-                std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+                std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes())
+                    .unwrap();
                 let out = child.wait_with_output().unwrap();
-                assert!(out.status.success(), "{cc}: {}\n{text}", String::from_utf8_lossy(&out.stderr));
+                assert!(
+                    out.status.success(),
+                    "{cc}: {}\n{text}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
                 checked += 1;
             }
         }

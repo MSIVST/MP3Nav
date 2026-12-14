@@ -33,8 +33,9 @@ impl Window {
     /// limit is held. Compacting there would move the held bytes again for each candidate the
     /// search rejects, for no new byte (`docs/bounded-work.md`).
     pub fn fill(&mut self, buf: &mut [u8], src: &mut dyn Source) {
-        let limit_held =
-            self.limit_end().is_some_and(|lim| self.offset.saturating_add(u64::from(self.end)) >= lim);
+        let limit_held = self
+            .limit_end()
+            .is_some_and(|lim| self.offset.saturating_add(u64::from(self.end)) >= lim);
         if self.eof == 0 && !limit_held {
             self.compact_and_read(buf, src);
         }
@@ -150,7 +151,10 @@ impl Window {
             return true;
         }
         if src.len().is_some() {
-            let target = self.offset.saturating_add(u64::from(self.end)).saturating_add(left);
+            let target = self
+                .offset
+                .saturating_add(u64::from(self.end))
+                .saturating_add(left);
             if src.seek(target) {
                 self.reset_at(target);
                 return true;

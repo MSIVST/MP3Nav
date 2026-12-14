@@ -35,7 +35,11 @@ impl Rng {
         let mut v = mag as i32;
         if v == 15 && lb > 0 {
             let top = (1u32 << lb) - 1;
-            v += if self.below(4) == 0 { top } else { self.below(top + 1) } as i32;
+            v += if self.below(4) == 0 {
+                top
+            } else {
+                self.below(top + 1)
+            } as i32;
         }
         if self.below(2) == 0 { -v } else { v }
     }
@@ -63,7 +67,13 @@ impl Enc {
     fn new() -> Self {
         let mut w = BitWriter::new();
         w.put(0b101, LEAD as u32);
-        Enc { w, end: LEAD, line: 0, want: [0; 576], units: Vec::new() }
+        Enc {
+            w,
+            end: LEAD,
+            line: 0,
+            want: [0; 576],
+            units: Vec::new(),
+        }
     }
 
     fn put(&mut self, value: u32, nbits: u32) {
@@ -82,7 +92,10 @@ impl Enc {
     }
 
     fn pair(&mut self, t: u8, x: i32, y: i32) {
-        let key = (x.unsigned_abs().min(15) as u8, y.unsigned_abs().min(15) as u8);
+        let key = (
+            x.unsigned_abs().min(15) as u8,
+            y.unsigned_abs().min(15) as u8,
+        );
         // codes() is sorted by (x, y).
         match codes(t).binary_search_by_key(&key, |c| (c.2, c.3)) {
             Ok(i) => {
@@ -148,7 +161,11 @@ fn encode(rng: &mut Rng, gc: &GranuleChannel, starts: [usize; 2]) -> Enc {
         }
     }
     let room = (576 - big).div_ceil(4);
-    let quads = if rng.below(2) == 0 { room } else { rng.below(room as u32 + 1) as usize };
+    let quads = if rng.below(2) == 0 {
+        room
+    } else {
+        rng.below(room as u32 + 1) as usize
+    };
     for _ in 0..quads {
         let q = [0; 4].map(|_: i32| [0, 1, -1][rng.below(3) as usize]);
         e.quad(gc.count1table_select, q);
@@ -218,7 +235,12 @@ fn each_case(mut f: impl FnMut(&str, &Header, &GranuleChannel, &Enc)) {
                     };
                     let e = encode(&mut rng, &gc, s.starts);
                     let c1 = if c1b { "B" } else { "A" };
-                    f(&format!("{}, tables {ts:?}, big_values {bv}, count1 {c1}", s.name), &h, &gc, &e);
+                    f(
+                        &format!("{}, tables {ts:?}, big_values {bv}, count1 {c1}", s.name),
+                        &h,
+                        &gc,
+                        &e,
+                    );
                 }
             }
         }
@@ -238,14 +260,21 @@ fn tables_prefix_free() {
         assert_eq!(c.is_empty(), t == 0, "table {t}");
         let mut kraft = 0u64;
         for &(code, len, _, _) in c {
-            assert!((1..=32).contains(&len) && (code as u64) < 1 << len, "table {t}: {code:b}/{len}");
+            assert!(
+                (1..=32).contains(&len) && (code as u64) < 1 << len,
+                "table {t}: {code:b}/{len}"
+            );
             kraft += 1 << (32 - len);
         }
         assert!(kraft <= 1 << 32, "table {t}: Kraft sum above 1");
         for (i, a) in c.iter().enumerate() {
             for b in &c[i + 1..] {
                 let (s, l) = if a.1 <= b.1 { (a, b) } else { (b, a) };
-                assert_ne!(l.0 >> (l.1 - s.1), s.0, "table {t}: {s:?} is a prefix of {l:?}");
+                assert_ne!(
+                    l.0 >> (l.1 - s.1),
+                    s.0,
+                    "table {t}: {s:?} is a prefix of {l:?}"
+                );
             }
         }
     }
@@ -254,7 +283,12 @@ fn tables_prefix_free() {
 #[test]
 fn table1_codes() {
     let c = codes(1);
-    for e in [(0b1, 1, 0, 0), (0b001, 3, 0, 1), (0b01, 2, 1, 0), (0b000, 3, 1, 1)] {
+    for e in [
+        (0b1, 1, 0, 0),
+        (0b001, 3, 0, 1),
+        (0b01, 2, 1, 0),
+        (0b000, 3, 1, 1),
+    ] {
         assert!(c.contains(&e), "{e:?} not in {c:?}");
     }
 }
@@ -291,7 +325,10 @@ fn count1_b_is_inverted_4bit() {
         }
     }
     w.put(0xA5C3, 16);
-    let gc = GranuleChannel { count1table_select: true, ..Default::default() };
+    let gc = GranuleChannel {
+        count1table_select: true,
+        ..Default::default()
+    };
     let mut is = [0x5A5A_5A5A; 576];
     let mut br = BitReader::new(w.bytes());
     let n = decode(&mut br, bits, &gc, &hdr(3, 0), &mut is);
@@ -330,7 +367,11 @@ fn huffman_stops_at_end_bit() {
         let mut is = [0x5A5A_5A5A; 576];
         let mut br = BitReader::at(e.w.bytes(), LEAD);
         let n = decode(&mut br, end, gc, h, &mut is);
-        assert!(br.pos() <= end, "{label}: read to bit {} past end {end}", br.pos());
+        assert!(
+            br.pos() <= end,
+            "{label}: read to bit {} past end {end}",
+            br.pos()
+        );
         assert_eq!(br.pos(), pos, "{label}: bit position");
         assert_eq!(n, cut, "{label}: returned line");
         check_lines(label, &is, &want);
@@ -340,7 +381,10 @@ fn huffman_stops_at_end_bit() {
             cut_count1 += 1;
         }
     });
-    assert!(cut_big > 100 && cut_count1 > 100, "{cut_big} cuts in big_values, {cut_count1} in count1");
+    assert!(
+        cut_big > 100 && cut_count1 > 100,
+        "{cut_big} cuts in big_values, {cut_count1} in count1"
+    );
 }
 
 #[test]
@@ -386,8 +430,18 @@ fn regions_past_576_clamped() {
         let mut is = [0x5A5A_5A5A; 576];
         let mut br = BitReader::new(&data);
         let n = decode(&mut br, end, &gc, &h, &mut is);
-        assert!(n <= 576 && br.pos() <= end, "case {k}: returned {n}, bit {} of end {end}", br.pos());
-        assert!(is[n..].iter().all(|&v| v == 0), "case {k}: lines from {n} not zero");
-        assert!(is.iter().all(|v| v.abs() <= 8206), "case {k}: value above 15 + 2^13 - 1");
+        assert!(
+            n <= 576 && br.pos() <= end,
+            "case {k}: returned {n}, bit {} of end {end}",
+            br.pos()
+        );
+        assert!(
+            is[n..].iter().all(|&v| v == 0),
+            "case {k}: lines from {n} not zero"
+        );
+        assert!(
+            is.iter().all(|v| v.abs() <= 8206),
+            "case {k}: value above 15 + 2^13 - 1"
+        );
     }
 }

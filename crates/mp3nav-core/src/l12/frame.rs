@@ -6,7 +6,7 @@
 //! `samples_at + g * granule_bits` and decodes it without the ones before it.
 
 use super::requant::dequantize;
-use super::tables::{layer1_quant, layer2_table, Quant};
+use super::tables::{Quant, layer1_quant, layer2_table};
 use crate::bits::BitReader;
 use crate::crc::crc16_bits;
 use crate::header::{Header, Layer, Mode};
@@ -69,7 +69,11 @@ fn limit_of(h: &Header) -> usize {
 
 /// First subband that both channels share (SPEC 4.3); `limit` at most.
 fn bound_of(h: &Header, limit: usize) -> usize {
-    let b = if h.mode == Mode::JointStereo { 4 * (h.mode_extension as usize + 1) } else { 32 };
+    let b = if h.mode == Mode::JointStereo {
+        4 * (h.mode_extension as usize + 1)
+    } else {
+        32
+    };
     b.min(limit)
 }
 
@@ -196,7 +200,11 @@ pub fn parse(frame: &[u8], h: &Header, side: &mut Side) -> Result<Parsed, Invali
     } else {
         None
     };
-    Ok(Parsed { samples_at, granule_bits, crc_ok })
+    Ok(Parsed {
+        samples_at,
+        granule_bits,
+        crc_ok,
+    })
 }
 
 /// Decodes granule `g` (0-11) of a frame `parse` accepted into Q26 subband samples
@@ -232,7 +240,10 @@ pub fn granule(
     let limit = limit_of(h);
     let bound = bound_of(h, limit);
     let part = if l1 { 0 } else { g / 4 };
-    let at = p.samples_at.saturating_add(g.saturating_mul(p.granule_bits)).min(8 * frame.len());
+    let at = p
+        .samples_at
+        .saturating_add(g.saturating_mul(p.granule_bits))
+        .min(8 * frame.len());
     let mut rd = BitReader::at(frame, at);
 
     for sb in 0..limit {

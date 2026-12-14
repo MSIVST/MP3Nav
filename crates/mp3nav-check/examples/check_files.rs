@@ -6,7 +6,7 @@
 //! against this).
 use std::process::ExitCode;
 
-use mp3nav_check::settings::{Settings, FIXED_PREFIXES};
+use mp3nav_check::settings::{FIXED_PREFIXES, Settings};
 use mp3nav_check::{check_frame, check_stream};
 
 fn parse_hex(text: &str) -> Result<Vec<u8>, String> {

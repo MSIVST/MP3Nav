@@ -3,7 +3,7 @@
 //! six fixed prefixes; and every file of `fuzz/regress/{frame,stream}` through its check.
 use std::path::PathBuf;
 
-use mp3nav_check::settings::{Settings, FIXED_PREFIXES, Reads};
+use mp3nav_check::settings::{FIXED_PREFIXES, Reads, Settings};
 use mp3nav_check::{check_frame, check_stream};
 
 fn fixtures() -> PathBuf {
@@ -15,7 +15,15 @@ fn fixtures() -> PathBuf {
 
 fn fixture_files() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    for dir in ["valid", "container", "stream", "malformed", "fuzz", "cve", "is_topband"] {
+    for dir in [
+        "valid",
+        "container",
+        "stream",
+        "malformed",
+        "fuzz",
+        "cve",
+        "is_topband",
+    ] {
         let mut names: Vec<_> = std::fs::read_dir(fixtures().join(dir))
             .unwrap_or_else(|e| panic!("fixtures/{dir} readable: {e}"))
             .map(|e| e.unwrap().path())
@@ -33,7 +41,13 @@ fn settings_reach_every_case() {
     let (s, rest) = Settings::parse(&[0x00, 0x00]);
     assert_eq!(
         s,
-        Settings { window: 4096, reads: Reads::Whole, forward: false, capacity: 1, seeks: vec![] }
+        Settings {
+            window: 4096,
+            reads: Reads::Whole,
+            forward: false,
+            capacity: 1,
+            seeks: vec![]
+        }
     );
     assert!(rest.is_empty());
 
@@ -45,8 +59,7 @@ fn settings_reach_every_case() {
     assert_eq!(rest, &[0xAA]);
 
     // [0x01, 0b1101_0010, ...] -> ragged, capacity 577, 3 seeks: [u64::MAX, 8, 4_000_000_000].
-    let (s, _) =
-        Settings::parse(&[0x01, 0b1101_0010, 0xFF, 0xFF, 0x01, 0x00, 0xFE, 0xFF]);
+    let (s, _) = Settings::parse(&[0x01, 0b1101_0010, 0xFF, 0xFF, 0x01, 0x00, 0xFE, 0xFF]);
     assert_eq!(s.window, 4099);
     assert_eq!(s.reads, Reads::Ragged);
     assert!(!s.forward);
@@ -57,19 +70,33 @@ fn settings_reach_every_case() {
     let (s, rest) = Settings::parse(&[]);
     assert_eq!(
         s,
-        Settings { window: 4096, reads: Reads::Whole, forward: false, capacity: 1, seeks: vec![] }
+        Settings {
+            window: 4096,
+            reads: Reads::Whole,
+            forward: false,
+            capacity: 1,
+            seeks: vec![]
+        }
     );
     assert!(rest.is_empty());
 }
 
 #[test]
 fn fixed_prefixes_decode_as_documented() {
-    let decoded: Vec<Settings> =
-        FIXED_PREFIXES.iter().map(|(_, p)| Settings::parse(p).0).collect();
+    let decoded: Vec<Settings> = FIXED_PREFIXES
+        .iter()
+        .map(|(_, p)| Settings::parse(p).0)
+        .collect();
     assert_eq!(
         decoded,
         vec![
-            Settings { window: 8192, reads: Reads::Whole, forward: false, capacity: 1, seeks: vec![] },
+            Settings {
+                window: 8192,
+                reads: Reads::Whole,
+                forward: false,
+                capacity: 1,
+                seeks: vec![]
+            },
             Settings {
                 window: 8192,
                 reads: Reads::Whole,
@@ -112,9 +139,15 @@ fn fixed_prefixes_decode_as_documented() {
 #[test]
 fn fixtures_pass_the_checks() {
     let files = fixture_files();
-    assert!(files.len() >= 60, "only {} fixture files found under {}", files.len(), fixtures().display());
+    assert!(
+        files.len() >= 60,
+        "only {} fixture files found under {}",
+        files.len(),
+        fixtures().display()
+    );
     for path in &files {
-        let data = std::fs::read(path).unwrap_or_else(|e| panic!("{} readable: {e}", path.display()));
+        let data =
+            std::fs::read(path).unwrap_or_else(|e| panic!("{} readable: {e}", path.display()));
         let cut = data.get(..32768).unwrap_or(&data);
         check_frame(cut).unwrap_or_else(|e| panic!("{} frame: {e}", path.display()));
         for (label, prefix) in FIXED_PREFIXES {
@@ -125,7 +158,10 @@ fn fixtures_pass_the_checks() {
                 .unwrap_or_else(|e| panic!("{} stream {label}: {e}", path.display()));
         }
     }
-    println!("{} fixture files passed frame + 6 stream prefixes", files.len());
+    println!(
+        "{} fixture files passed frame + 6 stream prefixes",
+        files.len()
+    );
 }
 
 #[test]
@@ -133,7 +169,11 @@ fn reproducers_pass_the_checks() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/regress");
     for (dir, stream) in [("frame", false), ("stream", true)] {
         let dirp = root.join(dir);
-        assert!(dirp.is_dir(), "reproducer directory {} missing", dirp.display());
+        assert!(
+            dirp.is_dir(),
+            "reproducer directory {} missing",
+            dirp.display()
+        );
         let mut entries: Vec<_> = std::fs::read_dir(&dirp)
             .unwrap_or_else(|e| panic!("{} readable: {e}", dirp.display()))
             .map(|e| e.unwrap().path())
@@ -141,8 +181,13 @@ fn reproducers_pass_the_checks() {
             .collect();
         entries.sort();
         for path in entries {
-            let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{} readable: {e}", path.display()));
-            let r = if stream { check_stream(&data) } else { check_frame(&data) };
+            let data =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("{} readable: {e}", path.display()));
+            let r = if stream {
+                check_stream(&data)
+            } else {
+                check_frame(&data)
+            };
             r.unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), dir));
         }
     }

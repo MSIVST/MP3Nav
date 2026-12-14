@@ -53,7 +53,10 @@ const DCT_INPUT_BITS: u32 = 27;
 impl Synth {
     /// A freshly reset synthesis (all zero).
     pub const fn new() -> Self {
-        Synth { x: [[0; 32]; 32], pos: 0 }
+        Synth {
+            x: [[0; 32]; 32],
+            pos: 0,
+        }
     }
 
     /// Clear the history: the next slots start from silence.
@@ -129,6 +132,12 @@ impl Synth {
     }
 }
 
+impl Default for Synth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The window taps of D in the order `slot_unrounded` reads them, signs folded in (module
 /// docs): for pair m, W[j][m] = [D_(64m+j), -D_(64m+32+j), -D_(64m+32-j), -D_(64m+64-j)] for
 /// 0 < j < 16, so that out_j sums a_m W[j][m][0] + b_m W[j][m][1] and out_(32-j) sums
@@ -173,7 +182,10 @@ fn to_pcm(acc: i64) -> i16 {
 /// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
 fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
     // The OR of the magnitudes has the top bit of the largest.
-    let bits = 32 - s.iter().fold(0, |m, v| m | v.unsigned_abs()).leading_zeros();
+    let bits = 32
+        - s.iter()
+            .fold(0, |m, v| m | v.unsigned_abs())
+            .leading_zeros();
     let shift = bits.saturating_sub(DCT_INPUT_BITS);
     // Q26 to Q24 >> shift, rounded (halves up): floor((floor(v / 2^(shift + 1)) + 1) / 2).
     *x = dct2_32(&s.map(|v| ((v >> (shift + 1)) + 1) >> 1));
@@ -207,7 +219,10 @@ impl Lane for i32 {
     const ZERO: i32 = 0;
     fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
         let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
-        (((a * c + b * s + (1 << 30)) >> 31) as i32, ((b * c - a * s + (1 << 30)) >> 31) as i32)
+        (
+            ((a * c + b * s + (1 << 30)) >> 31) as i32,
+            ((b * c - a * s + (1 << 30)) >> 31) as i32,
+        )
     }
     fn mul_sqrt1_2(self) -> i32 {
         ((self as i64 * SQRT1_2 as i64 + (1 << 30)) >> 31) as i32
@@ -365,9 +380,8 @@ mod tests {
 
     impl Model {
         fn new() -> Self {
-            let n = from_fn(|i| {
-                from_fn(|k| ((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0).cos())
-            });
+            let n =
+                from_fn(|i| from_fn(|k| ((16 + i) as f64 * (2 * k + 1) as f64 * PI / 64.0).cos()));
             Model { v: [0.0; 1024], n }
         }
 
@@ -515,7 +529,10 @@ mod tests {
         for (n, y) in dct2_32(&x).iter().enumerate() {
             for (k, &c) in y.0.iter().enumerate() {
                 let want = (n as f64 * (2 * k + 1) as f64 * PI / 64.0).cos();
-                assert!((c - want).abs() < 1e-8, "X_{n}, input {k}: {c}, want {want}");
+                assert!(
+                    (c - want).abs() < 1e-8,
+                    "X_{n}, input {k}: {c}, want {want}"
+                );
             }
         }
     }

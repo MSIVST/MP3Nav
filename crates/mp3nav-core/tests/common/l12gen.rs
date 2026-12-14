@@ -1,7 +1,7 @@
 //! Seeded generator of valid Layer I/II streams with exact expected subband samples (SPEC 4.3).
 //! Self-contained (mp3nav_core and std only) so examples can include it by path.
 
-use mp3nav_core::header::{parse_header, Header, Layer, Mode, Version};
+use mp3nav_core::header::{Header, Layer, Mode, Version, parse_header};
 use mp3nav_core::l12::tables::{layer1_quant, layer2_table};
 
 #[derive(Clone, Copy)]
@@ -118,11 +118,7 @@ struct Plan {
 
 impl Plan {
     fn coded(&self, sb: usize) -> usize {
-        if sb < self.bound {
-            self.nch
-        } else {
-            1
-        }
+        if sb < self.bound { self.nch } else { 1 }
     }
     fn nbal(&self, sb: usize) -> u32 {
         if self.layer1 {
@@ -133,7 +129,11 @@ impl Plan {
     }
     /// (levels, codeword bits, grouped) of allocation `a`, `None` when it has no samples.
     fn quant(&self, sb: usize, a: u32) -> Option<(u32, u32, bool)> {
-        let q = if self.layer1 { layer1_quant(a) } else { layer2_table(&self.h).quant(sb, a) };
+        let q = if self.layer1 {
+            layer1_quant(a)
+        } else {
+            layer2_table(&self.h).quant(sb, a)
+        };
         q.map(|q| (q.levels, q.bits, q.grouped))
     }
     /// Bits the fields need, from the header to the last sample.
@@ -162,7 +162,11 @@ impl Plan {
 }
 
 pub fn generate(spec: &Spec) -> Vec<GenFrame> {
-    let mut rng = Rng(if spec.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { spec.seed });
+    let mut rng = Rng(if spec.seed == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        spec.seed
+    });
     let (hb, h) = header(spec);
     let layer1 = spec.layer == Layer::I;
     let nch = h.channels();
@@ -172,7 +176,14 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
     } else {
         limit
     };
-    let plan = Plan { layer1, nch, limit, bound, start: if h.protected { 48 } else { 32 }, h };
+    let plan = Plan {
+        layer1,
+        nch,
+        limit,
+        bound,
+        start: if h.protected { 48 } else { 32 },
+        h,
+    };
     let slots = if layer1 { 12 } else { 36 };
     let mut out = Vec::new();
 
@@ -196,8 +207,7 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
                     sfi[ch][sb] = rng.below(4);
                 }
                 for part in 0..3 {
-                    scf[ch][sb][part] =
-                        spec.min_scf as u32 + rng.below(63 - spec.min_scf as u32);
+                    scf[ch][sb][part] = spec.min_scf as u32 + rng.below(63 - spec.min_scf as u32);
                 }
                 // Parts that share a transmitted value.
                 let s = &mut scf[ch][sb];
@@ -217,7 +227,9 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
         for g in 0..12 {
             for sb in 0..limit {
                 for ch in 0..plan.coded(sb) {
-                    let Some((levels, _, _)) = plan.quant(sb, al[ch][sb]) else { continue };
+                    let Some((levels, _, _)) = plan.quant(sb, al[ch][sb]) else {
+                        continue;
+                    };
                     for k in 0..if layer1 { 1 } else { 3 } {
                         code[g * if layer1 { 1 } else { 3 } + k][ch][sb] = rng.below(levels);
                     }
@@ -227,7 +239,9 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
 
         // Zero the highest allocated subbands until the fields fit.
         while plan.total(&al, &sfi) > 8 * h.frame_len {
-            let top = (0..limit).rev().find(|&sb| al[0][sb] != 0 || al[1][sb] != 0);
+            let top = (0..limit)
+                .rev()
+                .find(|&sb| al[0][sb] != 0 || al[1][sb] != 0);
             let top = top.expect("the allocation fields alone exceed the frame");
             al[0][top] = 0;
             al[1][top] = 0;
@@ -276,12 +290,17 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
         for g in 0..12 {
             for sb in 0..limit {
                 for ch in 0..plan.coded(sb) {
-                    let Some((levels, w, grouped)) = plan.quant(sb, al[ch][sb]) else { continue };
+                    let Some((levels, w, grouped)) = plan.quant(sb, al[ch][sb]) else {
+                        continue;
+                    };
                     if layer1 {
                         b.put(code[g][ch][sb], w);
                     } else if grouped {
                         let c = &code[g * 3..g * 3 + 3];
-                        b.put(c[0][ch][sb] + levels * c[1][ch][sb] + levels * levels * c[2][ch][sb], w);
+                        b.put(
+                            c[0][ch][sb] + levels * c[1][ch][sb] + levels * levels * c[2][ch][sb],
+                            w,
+                        );
                     } else {
                         for k in 0..3 {
                             b.put(code[g * 3 + k][ch][sb], w);
@@ -309,21 +328,30 @@ pub fn generate(spec: &Spec) -> Vec<GenFrame> {
             for sb in 0..limit {
                 for ch in 0..nch {
                     let c = if sb < bound { ch } else { 0 };
-                    let Some((levels, _, _)) = plan.quant(sb, al[c][sb]) else { continue };
+                    let Some((levels, _, _)) = plan.quant(sb, al[c][sb]) else {
+                        continue;
+                    };
                     let l = levels as f64;
                     let v = code[slot][c][sb] as f64;
                     let i = scf[ch][sb][part] as f64;
-                    subbands[slot][ch][sb] = (2.0 * v - (l - 1.0)) / l * (2.0f64).powf(1.0 - i / 3.0);
+                    subbands[slot][ch][sb] =
+                        (2.0 * v - (l - 1.0)) / l * (2.0f64).powf(1.0 - i / 3.0);
                 }
             }
         }
-        out.push(GenFrame { bytes: b.bytes(), subbands });
+        out.push(GenFrame {
+            bytes: b.bytes(),
+            subbands,
+        });
     }
     out
 }
 
 pub fn stream(frames: &[GenFrame]) -> Vec<u8> {
-    frames.iter().flat_map(|f| f.bytes.iter().copied()).collect()
+    frames
+        .iter()
+        .flat_map(|f| f.bytes.iter().copied())
+        .collect()
 }
 
 /// The `gen_l12` streams, `(name, spec)`. Each name spells its spec,
@@ -381,7 +409,12 @@ fn spec_of(name: &str) -> Spec {
         "44k" => 44_100,
         "22k" => 22_050,
         "11k" => 11_025,
-        k => 1000 * k.strip_suffix('k').and_then(|k| k.parse::<u32>().ok()).expect(name),
+        k => {
+            1000 * k
+                .strip_suffix('k')
+                .and_then(|k| k.parse::<u32>().ok())
+                .expect(name)
+        }
     };
     let (mode, mode_ext) = match f[3] {
         "stereo" => (Mode::Stereo, 0),

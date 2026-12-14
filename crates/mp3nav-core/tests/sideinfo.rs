@@ -58,7 +58,13 @@ fn put_gc(w: &mut BitWriter, g: &GranuleChannel, lsf: bool) {
     w.put(g.count1table_select as u32, 1);
 }
 
-fn build(h: &Header, mdb: u16, private: u8, scfsi: &[[bool; 4]; 2], gr: &[[GranuleChannel; 2]; 2]) -> Vec<u8> {
+fn build(
+    h: &Header,
+    mdb: u16,
+    private: u8,
+    scfsi: &[[bool; 4]; 2],
+    gr: &[[GranuleChannel; 2]; 2],
+) -> Vec<u8> {
     let lsf = h.is_lsf();
     let nch = h.channels();
     let mut w = BitWriter::new();
@@ -166,7 +172,11 @@ fn window_switching_implied_regions() {
     // 11172-3 2.4.2.7: short, not mixed -> region0 8; otherwise 7; region0+region1 = 20.
     for (bt, mixed, r0) in [(2, false, 8), (2, true, 7), (1, false, 7), (3, false, 7)] {
         let g = parse_one(ws_gc(bt, mixed)).unwrap().gr[0][0];
-        assert_eq!((g.region0_count, g.region1_count), (r0, 20 - r0), "bt {bt} mixed {mixed}");
+        assert_eq!(
+            (g.region0_count, g.region1_count),
+            (r0, 20 - r0),
+            "bt {bt} mixed {mixed}"
+        );
     }
 }
 
@@ -181,7 +191,10 @@ fn big_values_289_is_error() {
 
 #[test]
 fn ws_with_block_type_0_is_error() {
-    assert_eq!(parse_one(ws_gc(0, false)).unwrap_err(), SideInfoError::BlockType);
+    assert_eq!(
+        parse_one(ws_gc(0, false)).unwrap_err(),
+        SideInfoError::BlockType
+    );
 }
 
 #[test]

@@ -23,11 +23,11 @@
 //! silence.
 use crate::bits::BitReader;
 use crate::header::{self, Header, Layer, Mode, Version};
-use crate::l12::frame::{self as l12, Side};
 use crate::l3::reservoir::Reservoir;
 use crate::l3::scalefactors::{self, Scalefactors};
 use crate::l3::sideinfo;
 use crate::l3::{huffman, hybrid, requant, stereo};
+use crate::l12::frame::{self as l12, Side};
 use crate::synth::Synth;
 
 /// Description of a decoded frame.
@@ -148,29 +148,48 @@ impl Decoder {
             // The positions the sync search visited, then the bytes the junk check reads (up to
             // its first non-zero byte).
             let junk = input.get(..skipped).unwrap_or(&[]);
-            let read = junk.iter().position(|&b| b != 0).map_or(junk.len(), |i| i + 1);
+            let read = junk
+                .iter()
+                .position(|&b| b != 0)
+                .map_or(junk.len(), |i| i + 1);
             let visited = found.map_or(skipped, |(at, _)| at + 1);
             let (scan, bytes) = ((visited + read) as u64, input.len() as u64);
-            self.counts = crate::work::Work { scan, bytes, ..Default::default() };
+            self.counts = crate::work::Work {
+                scan,
+                bytes,
+                ..Default::default()
+            };
         }
         // Non-zero junk (a frame with a damaged header, other data) breaks the main-data stream:
         // drop the reservoir so the frames that reference what came before it are starved, not
         // misaligned. Zero bytes keep it (SPEC 7, ledger R35).
-        if input.get(..skipped).is_some_and(|junk| junk.iter().any(|&b| b != 0)) {
+        if input
+            .get(..skipped)
+            .is_some_and(|junk| junk.iter().any(|&b| b != 0))
+        {
             self.reservoir.reset();
         }
         let Some((at, h)) = found else {
-            return Decode { used: skipped, result: Err(DecodeError::Truncated) };
+            return Decode {
+                used: skipped,
+                result: Err(DecodeError::Truncated),
+            };
         };
         let Some(frame) = input.get(at..at + h.frame_len) else {
-            return Decode { used: at, result: Err(DecodeError::Truncated) };
+            return Decode {
+                used: at,
+                result: Err(DecodeError::Truncated),
+            };
         };
         #[cfg(feature = "work")]
         {
             // Decoded or dropped.
             self.counts.frames = 1;
         }
-        Decode { used: at + h.frame_len, result: self.frame(frame, &h, pcm) }
+        Decode {
+            used: at + h.frame_len,
+            result: self.frame(frame, &h, pcm),
+        }
     }
 
     fn frame(
@@ -226,7 +245,15 @@ impl Decoder {
         if pcm.len() < samples * nch {
             return Err(DecodeError::SmallBuffer);
         }
-        let Decoder { reservoir, xr, overlap, synth, work, sf, .. } = self;
+        let Decoder {
+            reservoir,
+            xr,
+            overlap,
+            synth,
+            work,
+            sf,
+            ..
+        } = self;
         let Some(data) = reservoir.bytes().get(range) else {
             return Err(DecodeError::Bad);
         };
@@ -256,7 +283,11 @@ impl Decoder {
             if nch == 2 {
                 stereo::process(h, &gcs[1], &sf[1], xr, end);
             }
-            let chans = xr.iter_mut().zip(gcs).zip(overlap.iter_mut()).zip(synth.iter_mut());
+            let chans = xr
+                .iter_mut()
+                .zip(gcs)
+                .zip(overlap.iter_mut())
+                .zip(synth.iter_mut());
             for (ch, (((xr_ch, gc), ov), syn)) in chans.enumerate().take(nch) {
                 let (slots, _) = work.as_chunks_mut::<32>();
                 // Never fails: `work` is an [i32; 576], always 18 chunks of 32.
@@ -301,13 +332,19 @@ impl Decoder {
         if pcm.len() < samples * nch {
             return Err(DecodeError::SmallBuffer);
         }
-        let Decoder { overlap, synth, work, side, .. } = self;
+        let Decoder {
+            overlap,
+            synth,
+            work,
+            side,
+            ..
+        } = self;
         let (out, _) = work.as_chunks_mut::<32>();
         // Slots decoded so far: slot t of channel ch starts at PCM sample t * 32 * nch + ch.
         let mut t = 0;
         for g in 0..12 {
             let slots = l12::granule(frame, h, side, &parsed, g, out);
-            let chans = out.chunks_exact(3).zip(synth.iter_mut());
+            let chans = out.as_chunks::<3>().0.iter().zip(synth.iter_mut());
             for (ch, (ch_out, syn)) in chans.enumerate().take(nch) {
                 for (k, s) in ch_out.iter().enumerate().take(slots) {
                     if let Some(p) = pcm.get_mut((t + k) * 32 * nch + ch..) {
@@ -406,7 +443,11 @@ mod tests {
             for len in 0..40 {
                 let (v, at) = read_bounded(&data, start, start + len, |r| r.read(32));
                 let ones = len.min(32);
-                assert_eq!(v, (!0u32).checked_shl(32 - ones as u32).unwrap_or(0), "{start} {len}");
+                assert_eq!(
+                    v,
+                    (!0u32).checked_shl(32 - ones as u32).unwrap_or(0),
+                    "{start} {len}"
+                );
                 assert_eq!(at, start + ones);
             }
         }

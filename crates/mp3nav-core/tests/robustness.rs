@@ -70,10 +70,18 @@ impl XorShift64 {
 fn valid_streams() -> Vec<(String, Vec<u8>)> {
     let fixtures = layer3_valid().into_iter().chain(layer2_valid());
     let mut v: Vec<_> = fixtures
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), read(&p)))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                read(&p),
+            )
+        })
         .collect();
     let l1 = "l1_m1_44k_stereo_384";
-    let (_, spec) = l12gen::gen_l12_streams().into_iter().find(|s| s.0 == l1).unwrap();
+    let (_, spec) = l12gen::gen_l12_streams()
+        .into_iter()
+        .find(|s| s.0 == l1)
+        .unwrap();
     v.push((l1.to_string(), l12gen::stream(&l12gen::generate(&spec))));
     v
 }
@@ -126,7 +134,9 @@ fn zero_gaps_between_frames() {
 
 /// The first flat object `"name": {...}` in `text`.
 fn object<'a>(text: &'a str, name: &str) -> &'a str {
-    let at = text.find(&format!("\"{name}\": {{")).unwrap_or_else(|| panic!("manifest: {name}"));
+    let at = text
+        .find(&format!("\"{name}\": {{"))
+        .unwrap_or_else(|| panic!("manifest: {name}"));
     &text[at..at + text[at..].find('}').unwrap()]
 }
 
@@ -150,7 +160,11 @@ fn l2_alloc_max_frames_are_bad() {
         let (case, exp) = (object(&manifest, name), object(expected, name));
         let frame_index: usize = manifest_field(case, "frame_index").parse().unwrap();
         let frame_count: usize = manifest_field(case, "frame_count").parse().unwrap();
-        assert_eq!(manifest_field(exp, "frames"), (frame_count - 1).to_string(), "{name}");
+        assert_eq!(
+            manifest_field(exp, "frames"),
+            (frame_count - 1).to_string(),
+            "{name}"
+        );
         assert_eq!(manifest_field(exp, "errors"), "1", "{name}");
         let run = decode_run(&mut boxed(), &read(dir.join(format!("{name}.mp3"))));
         assert_eq!(run.frames.len(), frame_count, "{name}");

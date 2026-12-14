@@ -26,8 +26,15 @@ const POW2_NEG_QUARTER: [u32; 4] = [2_147_483_648, 1_805_811_301, 1_518_500_250,
 
 /// MPEG-1 intensity kL = t/(1 + t), t = tan(p π/12), in Q31 for p = 0..6, rounded to nearest
 /// (PROVENANCE.md); kR(p) = kL(6 - p).
-const IS_RATIO: [u32; 7] =
-    [0, 453_816_693, 786_033_569, 1_073_741_824, 1_361_450_079, 1_693_666_955, 2_147_483_648];
+const IS_RATIO: [u32; 7] = [
+    0,
+    453_816_693,
+    786_033_569,
+    1_073_741_824,
+    1_361_450_079,
+    1_693_666_955,
+    2_147_483_648,
+];
 
 /// A factor: Q31 mantissa and extra right shift.
 type Factor = (u32, u32);
@@ -112,20 +119,40 @@ impl Layout {
         match self {
             Layout::Long(t) => {
                 let (lo, hi) = edges(t, i);
-                Band { lo, hi, sfb: i, win: None }
+                Band {
+                    lo,
+                    hi,
+                    sfb: i,
+                    win: None,
+                }
             }
             Layout::Short(t) => {
                 let (b, w) = (i / 3, i % 3);
                 let (start, next) = edges(t, b);
                 let width = next - start;
                 let lo = 3 * start + w * width;
-                Band { lo, hi: lo + width, sfb: b, win: Some(w) }
+                Band {
+                    lo,
+                    hi: lo + width,
+                    sfb: b,
+                    win: Some(w),
+                }
             }
             Layout::Mixed(t, n_long) => {
                 let (lo, hi) = edges(t, i);
                 match i.checked_sub(n_long) {
-                    None => Band { lo, hi, sfb: i, win: None },
-                    Some(k) => Band { lo, hi, sfb: 3 + k / 3, win: Some(k % 3) },
+                    None => Band {
+                        lo,
+                        hi,
+                        sfb: i,
+                        win: None,
+                    },
+                    Some(k) => Band {
+                        lo,
+                        hi,
+                        sfb: 3 + k / 3,
+                        win: Some(k % 3),
+                    },
                 }
             }
         }
@@ -185,7 +212,10 @@ pub fn process(
     let mut bound = [0; 3];
     for i in 0..layout.len() {
         let b = layout.band(i);
-        if right.get(b.lo..b.hi.min(rend)).is_some_and(|s| s.iter().any(|&v| v != 0)) {
+        if right
+            .get(b.lo..b.hi.min(rend))
+            .is_some_and(|s| s.iter().any(|&v| v != 0))
+        {
             set(&mut bound, b.win, i + 1);
         }
     }
@@ -205,7 +235,9 @@ pub fn process(
             let first = b.win.map_or(Some(long_bound), |w| bound.get(w).copied());
             let above = first.is_some_and(|first| i >= first);
             let legal = |(p, illegal): (u8, u8)| if lsf { p < illegal } else { p < 7 };
-            position(sf_right, &b).filter(|&pi| above && legal(pi)).map(|(p, _)| p)
+            position(sf_right, &b)
+                .filter(|&pi| above && legal(pi))
+                .map(|(p, _)| p)
         };
         set(&mut below, b.win, pos);
         let lines = b.lo..b.hi.min(limit).max(b.lo);

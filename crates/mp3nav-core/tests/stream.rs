@@ -36,7 +36,8 @@ fn reference(data: &[u8]) -> (Vec<i16>, u8) {
     if let Some(x) = tag.filter(|x| x.lame) {
         lo = x.delay as usize + 529;
         if x.frames > 0 {
-            hi = (x.frames as usize * h.samples_per_frame() + 529).saturating_sub(x.padding as usize);
+            hi = (x.frames as usize * h.samples_per_frame() + 529)
+                .saturating_sub(x.padding as usize);
         }
     }
     let n = run.pcm.len() / ch;
@@ -49,7 +50,10 @@ fn container_counts_match_manifest() {
     let manifest = std::fs::read_to_string(fixtures().join("container/manifest.json")).unwrap();
     let cases = &manifest[manifest.find("\"cases\"").unwrap()..];
     let mut seen = 0;
-    for (name, path) in stream_fixtures().into_iter().filter(|(n, _)| !n.starts_with("valid/")) {
+    for (name, path) in stream_fixtures()
+        .into_iter()
+        .filter(|(n, _)| !n.starts_with("valid/"))
+    {
         let stem = name.rsplit('/').next().unwrap().trim_end_matches(".mp3");
         let manifest_dir = if name.starts_with("stream/") {
             std::fs::read_to_string(fixtures().join("stream/manifest.json")).unwrap()
@@ -67,7 +71,10 @@ fn container_counts_match_manifest() {
             // No tag: estimated from the bitrate, within one frame.
             assert!(!o.exact, "{name}");
             let d = o.duration.expect(&name) as i64;
-            assert!((d - want as i64).abs() <= 1152, "{name}: duration {d} vs {want}");
+            assert!(
+                (d - want as i64).abs() <= 1152,
+                "{name}: duration {d} vs {want}"
+            );
         } else {
             assert_eq!(o.duration, Some(want as u64), "{name}");
             assert!(o.exact, "{name}");
@@ -80,7 +87,11 @@ fn container_counts_match_manifest() {
 #[test]
 fn stream_pcm_equals_frame_decoder_trimmed() {
     let files = stream_fixtures();
-    assert_eq!(files.len(), 25, "16 valid + 8 container + 1 stream fixtures");
+    assert_eq!(
+        files.len(),
+        25,
+        "16 valid + 8 container + 1 stream fixtures"
+    );
     for (name, path) in files {
         let data = read(&path);
         let (want, ch) = reference(&data);
@@ -108,7 +119,11 @@ fn input_paths_are_identical() {
     combos.push((4096, Reads::One, true, 1));
     combos.push((65536, Reads::Ragged, true, 7));
     let files = stream_fixtures();
-    assert_eq!(files.len(), 25, "16 valid + 8 container + 1 stream fixtures");
+    assert_eq!(
+        files.len(),
+        25,
+        "16 valid + 8 container + 1 stream fixtures"
+    );
     for (name, path) in files {
         let data = read(&path);
         let base = stream_all(&data, 8192, Reads::Whole, false, 1152);
@@ -117,7 +132,11 @@ fn input_paths_are_identical() {
             let o = stream_all(&data, w, r, fwd, cap);
             let what = format!("{name} window {w} {r:?} forward {fwd} capacity {cap}");
             assert_eq!(o.open, Ok(()), "{what}");
-            assert_eq!((o.channels, o.rate, o.skipped), (base.channels, base.rate, base.skipped), "{what}");
+            assert_eq!(
+                (o.channels, o.rate, o.skipped),
+                (base.channels, base.rate, base.skipped),
+                "{what}"
+            );
             assert!(o.pcm == base.pcm, "{what}: PCM");
             assert_eq!(o.end, Ok(0), "{what}");
             if fwd {
@@ -135,8 +154,10 @@ fn input_paths_are_identical() {
 
 #[test]
 fn zero_gaps_give_clean_output() {
-    let files: Vec<_> =
-        stream_fixtures().into_iter().filter(|(n, _)| n.starts_with("valid/")).collect();
+    let files: Vec<_> = stream_fixtures()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("valid/"))
+        .collect();
     assert_eq!(files.len(), 16, "16 valid fixtures");
     for (name, path) in files {
         let data = read(&path);
@@ -187,7 +208,12 @@ fn joined_files_case() {
 }
 
 fn syncsafe(n: usize) -> [u8; 4] {
-    [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F]
+    [
+        (n >> 21) as u8 & 0x7F,
+        (n >> 14) as u8 & 0x7F,
+        (n >> 7) as u8 & 0x7F,
+        n as u8 & 0x7F,
+    ]
 }
 
 /// An ID3v2 tag whose body is `body`; with `footer` the flag 0x10 and a `3DI` footer.
@@ -216,7 +242,11 @@ fn ape(items: &[u8], header: bool) -> Vec<u8> {
         t.extend_from_slice(&[0; 8]);
         t
     };
-    let mut t = if header { part(0xA000_0000) } else { Vec::new() };
+    let mut t = if header {
+        part(0xA000_0000)
+    } else {
+        Vec::new()
+    };
     t.extend_from_slice(items);
     t.extend(part(if header { 0x8000_0000 } else { 0 }));
     t
@@ -279,12 +309,19 @@ fn id3_and_ape_tags_are_skipped() {
 
 #[test]
 fn over_reporting_source_is_clamped() {
-    for name in ["container/id3v24_art_footer_vbr2_v1.mp3", "container/lame_vbr2_joint.mp3"] {
+    for name in [
+        "container/id3v24_art_footer_vbr2_v1.mp3",
+        "container/lame_vbr2_joint.mp3",
+    ] {
         let data = fixture(name);
         let a = clean(&data);
         let b = stream_all(&data, 4096, Reads::Over, false, 1152);
         assert_eq!(b.open, Ok(()), "{name}");
-        assert_eq!((b.duration, b.exact, b.skipped, b.end), (a.duration, a.exact, a.skipped, Ok(0)), "{name}");
+        assert_eq!(
+            (b.duration, b.exact, b.skipped, b.end),
+            (a.duration, a.exact, a.skipped, Ok(0)),
+            "{name}"
+        );
         assert!(b.pcm == a.pcm, "{name}");
     }
     // The tail read feeds the audio range: stale bytes would hide the trailing tags, which
@@ -292,7 +329,10 @@ fn over_reporting_source_is_clamped() {
     let (_, data) = tone_with_tail_tags();
     let a = clean(&data);
     let b = stream_all(&data, 4096, Reads::Over, false, 1152);
-    assert_eq!((b.duration, b.exact, b.skipped), (a.duration, a.exact, a.skipped));
+    assert_eq!(
+        (b.duration, b.exact, b.skipped),
+        (a.duration, a.exact, a.skipped)
+    );
     assert!(b.pcm == a.pcm);
 }
 
@@ -333,7 +373,10 @@ fn ape_size_under_32_is_not_a_tag() {
     data.extend_from_slice(&footer);
     let o = clean(&data);
     assert_eq!(o.open, Ok(()));
-    assert_eq!((o.duration, o.exact, o.skipped), (want.duration, want.exact, want.skipped));
+    assert_eq!(
+        (o.duration, o.exact, o.skipped),
+        (want.duration, want.exact, want.skipped)
+    );
     assert!(o.pcm == want.pcm);
 }
 
@@ -457,16 +500,31 @@ fn open_errors() {
     // Closed: read is an argument error, the accessors give zeros.
     let mut src = MemorySource::new(&[]);
     assert_eq!(s.read(&mut win, &mut src, &mut pcm), Err(StreamError::Arg));
-    assert_eq!((s.channels(), s.rate(), s.duration(), s.duration_exact(), s.tell()), (0, 0, None, false, 0));
+    assert_eq!(
+        (
+            s.channels(),
+            s.rate(),
+            s.duration(),
+            s.duration_exact(),
+            s.tell()
+        ),
+        (0, 0, None, false, 0)
+    );
     assert_eq!(s.skipped_frames(), 0);
 
     assert_eq!(s.open(&mut win, &mut src), Err(StreamError::Format));
     let junk = vec![0x55u8; 70_000];
-    assert_eq!(s.open(&mut win, &mut MemorySource::new(&junk)), Err(StreamError::Format));
+    assert_eq!(
+        s.open(&mut win, &mut MemorySource::new(&junk)),
+        Err(StreamError::Format)
+    );
     assert_eq!(s.read(&mut win, &mut src, &mut pcm), Err(StreamError::Arg));
     let base = fixture("valid/m1_cbr128_stereo_tone.mp3");
     let mut small = vec![0u8; 4095];
-    assert_eq!(s.open(&mut small, &mut MemorySource::new(&base)), Err(StreamError::Arg));
+    assert_eq!(
+        s.open(&mut small, &mut MemorySource::new(&base)),
+        Err(StreamError::Arg)
+    );
 
     // One valid frame alone.
     let (off, h) = frame_offsets(&base)[0];
@@ -478,8 +536,14 @@ fn open_errors() {
     // A capacity below one sample per channel is an argument error.
     let mut src = MemorySource::new(&base);
     s.open(&mut win, &mut src).unwrap();
-    assert_eq!(s.read(&mut win, &mut src, &mut pcm[..1]), Err(StreamError::Arg));
-    assert_eq!(s.read(&mut win, &mut src, &mut pcm[..0]), Err(StreamError::Arg));
+    assert_eq!(
+        s.read(&mut win, &mut src, &mut pcm[..1]),
+        Err(StreamError::Arg)
+    );
+    assert_eq!(
+        s.read(&mut win, &mut src, &mut pcm[..0]),
+        Err(StreamError::Arg)
+    );
 }
 
 #[test]
@@ -512,7 +576,10 @@ fn reused_stream_opens_like_a_fresh_one() {
 
     let mut src = source(&b, Reads::Whole, false);
     assert_eq!(s.open(&mut win, &mut src), Ok(()));
-    assert_eq!((s.duration(), s.duration_exact(), s.skipped_frames()), (fresh.duration, fresh.exact, fresh.skipped));
+    assert_eq!(
+        (s.duration(), s.duration_exact(), s.skipped_frames()),
+        (fresh.duration, fresh.exact, fresh.skipped)
+    );
     let mut pcm = Vec::new();
     loop {
         let n = s.read(&mut win, &mut src, &mut buf).expect("read");
@@ -560,7 +627,10 @@ fn reused_stream_forgets_the_zero_runs() {
         }
         pcm.extend_from_slice(&buf[..n * 2]);
     }
-    assert_eq!((pcm.len(), s.skipped_frames()), (fresh.pcm.len(), fresh.skipped));
+    assert_eq!(
+        (pcm.len(), s.skipped_frames()),
+        (fresh.pcm.len(), fresh.skipped)
+    );
     assert!(pcm == fresh.pcm);
 }
 
@@ -606,7 +676,9 @@ impl mp3nav_core::stream::source::Source for Repeat {
         let mut done = 0usize;
         while done < buf.len() && self.pos < self.len {
             let at = (self.pos as usize) % self.frame.len();
-            let n = (self.frame.len() - at).min(buf.len() - done).min((self.len - self.pos) as usize);
+            let n = (self.frame.len() - at)
+                .min(buf.len() - done)
+                .min((self.len - self.pos) as usize);
             if let (Some(d), Some(s)) = (buf.get_mut(done..done + n), self.frame.get(at..at + n)) {
                 d.copy_from_slice(s);
             }
@@ -639,7 +711,10 @@ fn stream_offsets_past_4_gib() {
     let frame = tone[off..off + h.frame_len].to_vec();
     let mut dec = Box::new(Decoder::new());
     let mut want = vec![0i16; 2304];
-    let (n, _) = dec.decode_frame(&frame, &mut want).result.expect("the frame decodes");
+    let (n, _) = dec
+        .decode_frame(&frame, &mut want)
+        .result
+        .expect("the frame decodes");
     want.truncate(n * 2);
     let len = (1u64 << 32) + 10 * frame.len() as u64;
     let mut src = Repeat { frame, len, pos: 0 };
@@ -655,13 +730,19 @@ fn stream_offsets_past_4_gib() {
     // Decoding the same frame again and again reaches the steady state the seek's pre-roll
     // (up to 10 frames) reaches before the landing frame.
     for _ in 0..12 {
-        let (n2, _) = dec.decode_frame(&src.frame, &mut want).result.expect("the frame decodes again");
+        let (n2, _) = dec
+            .decode_frame(&src.frame, &mut want)
+            .result
+            .expect("the frame decodes again");
         assert_eq!(n2, 1152);
     }
     // Seek to the last frame: the landing offset is past 4 GiB.
     assert_eq!(s.seek(&mut win, &mut src, duration - 1152), Ok(()));
     let tell = s.tell();
-    assert!(tell.abs_diff(duration - 1152) <= 1152, "tell {tell}, duration {duration}");
+    assert!(
+        tell.abs_diff(duration - 1152) <= 1152,
+        "tell {tell}, duration {duration}"
+    );
     let n = s.read(&mut win, &mut src, &mut pcm).expect("read");
     assert!(n > 0 && n <= 1152, "read {n}");
     // The estimated duration lands mid-frame: what reads out is the steady frame's tail.
@@ -677,7 +758,10 @@ fn seek_past_end_source_ends_cleanly() {
     let want = clean(&tone);
     let mut win = vec![0u8; 8192];
     let mut s = Box::new(Stream::default());
-    let mut src = SeekPastEnd { data: &tone, pos: 0 };
+    let mut src = SeekPastEnd {
+        data: &tone,
+        pos: 0,
+    };
     assert_eq!(s.open(&mut win, &mut src), Ok(()));
     let mut pcm = Vec::new();
     let mut buf = vec![0i16; 2304];
@@ -701,5 +785,8 @@ fn seek_past_end_source_ends_cleanly() {
         rest.extend_from_slice(&buf[..n as usize * 2]);
     }
     assert!(rest.len() <= 1152 * 2, "rest {} samples", rest.len() / 2);
-    assert!(want.pcm.ends_with(&rest), "post-seek PCM is the tail of the full decode");
+    assert!(
+        want.pcm.ends_with(&rest),
+        "post-seek PCM is the tail of the full decode"
+    );
 }
