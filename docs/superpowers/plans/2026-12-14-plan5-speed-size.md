@@ -73,6 +73,12 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Synthesis window tap pairing/factoring: exact ± pair analysis over the
+  `W` taps (512-mult FIR) finds **zero** cross-output coincidences
+  (`w0=±w1`, `w0=±w3`, … per (j,m)) and within-output pairs only for
+  `out_0` (e-taps symmetric, o-taps antisymmetric in m). The `out_0`
+  factoring measured −137,880 instr (−0.06%) for +560 B of `-s` text —
+  reverted as a poor trade; the window is otherwise irreducible exactly.
 - Outlining `dct4_18` (`#[inline(never)]`): measured stack peak on the
   damaged subset **rises** in both builds (−s 2,012 → 2,172 B, O3 1,800 →
   2,052 B, both over the 2,048 B interim gate) — caller frames grow and both
