@@ -1,13 +1,16 @@
 # MP3Nav-RS specification
 
-Version 0.6, 2026-12-09. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+Version 0.7, 2026-12-13. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
 plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 complete (branch
-`plan3-stream-api`, stacked on plan 2); plan 4 in progress (branch `plan4-hardening`, stacked on plan 3).
+`plan3-stream-api`, stacked on plan 2); plan 4 complete (branch `plan4-hardening`, stacked on plan 3):
+the 24 h fuzz campaign (4 workers per target) found nothing, and the ARM replay passes on the
+final corpus.
 0.2 adds the top-band intensity rule (§4.2), zero bytes between frames (§7) and plan 3's stream cases (§9).
 0.3 specifies Layers I and II (§4.1 CRC, §4.3, §5, §7) for plan 2.
 0.4: scalefactor index 63 decodes by the formula instead of making the frame `BAD` (§4.3, §5, §7).
 0.5 specifies the stream API (§6.1, §7, §8, §9) for plan 3.
 0.6 specifies hardening (§6, §6.1 Limits, §7, §8, §9) for plan 4.
+0.7 records plan 4 complete (see Status).
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured

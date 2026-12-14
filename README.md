@@ -3,7 +3,7 @@
 A clean-room MPEG audio decoder in Rust for bare-metal ARM1176 firmware, to replace MP3Nav (hardened
 Rockbox libMAD, GPL). It keeps MP3Nav's C interface. Licence: MIT OR Apache-2.0.
 
-**Status (2026-12-09):** plans 1 to 3 implemented: the Layer I, II and III frame decoder (MPEG-1,
+**Status (2026-12-13):** plans 1 to 4 implemented: the Layer I, II and III frame decoder (MPEG-1,
 2, 2.5), the C frame API (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`), the stream API
 (`mp3nav_rs.h`, `mp3nav_rs_onstack.h`: open, read, gapless trim, seek), and host and ARM1176 test
 tooling. Every gate passes on ARM1176 (see below). Plan 4 (hardening), task 1: the stream's zero-run
@@ -31,7 +31,15 @@ the stream `alt`/`desc` slopes (12.5/11.8 and 11.7/10.8 instr/B ≤ 16). The 6 h
 composition flaw — after-seek segment reads in the identity runs end at capacity-dependent
 positions that later seeks truncate — fixed in `mp3nav-check` with reproducers under
 `fuzz/regress/stream/` (every artifact passes at the fixed head). Minimized corpora: 911 frame
-and 1195 stream files.
+and 1195 stream files. The 24 h campaign on that head (task 2's controller stage, 4 workers per
+target) found nothing: frame 35,075,326 execs at coverage 1951 and stream 4,418,167 execs at
+coverage 2655, zero crashes, timeouts or OOMs in either target (the stream target's only
+artifacts are four slow units: 13–30 KB inputs taking 0.19–0.30 s each on the ASan build and
+passing every oracle, the largest inputs through about ten decodes each). The minimized corpus
+grew to 943 frame and 1235 stream files, and the final ARM replay over it, the malformed set,
+the junk kinds and the HydrogenAudio pack passes in both builds (the two corpus-stream passes
+after the seek-0 `run_bench` harness fix, 2178/2178 each). Plan 4 is complete; plan 5 (speed
+and size) and plan 6 (firmware) remain.
 
 | Document | Content |
 |---|---|
@@ -245,8 +253,10 @@ With `mp3nav-check` in the workspace, `cargo test --workspace` builds `mp3nav-co
 Smoke runs on `cdf52e9` (2026-12-10, 600 s × 4 workers per target, WSL): frame 234,609 execs,
 coverage 1,819, corpus 963 files, 0 findings; stream 38,625 execs (each input runs several
 decodes through the oracles), coverage 2,446, corpus 979 files, 0 findings. Minimized exports:
-654 frame and 746 stream files. The 6 h pre-campaign, 24 h campaign and ARM replay are plan 4
-tasks 2 (controller stage) and 5.
+654 frame and 746 stream files. The 6 h pre-campaign found one stream-oracle flaw (fixed, with
+reproducers); the 24 h campaign on the fixed head found nothing (frame 35,075,326 execs,
+coverage 1951; stream 4,418,167 execs, coverage 2655; zero crashes/timeouts/OOMs, four benign
+slow units), and the ARM replay passes on the final corpus (943 frame and 1235 stream files).
 
 The malformed set (`tools/make_malformed.py --count`, 8,189 files from 63 bases: cuts, ID3v2 and
 APEv2 tag damage, Xing/LAME field damage, first-frame header field mutations) passes
