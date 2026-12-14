@@ -53,7 +53,33 @@ impl Reservoir {
         // SPEC 3).
         let held = (self.len as usize).min(RESERVOIR_BYTES);
         let keep = held.min(MAX_HISTORY);
-        self.buf.copy_within(held - keep..held, 0);
+        // Chunked shift via an 8-byte scratch (plan 5), not copy_within: the latter pulls
+        // the 968 B compiler_builtins memmove into the size build for this one ≤511-byte
+        // shift. The scratch makes each chunk overlap-safe; the tail is a byte loop.
+        let shift = held - keep;
+        let mut i = 0;
+        while i + 8 <= keep {
+            let Some(src) = self.buf.get(shift + i..shift + i + 8) else {
+                break;
+            };
+            let Ok(tmp) = <&[u8; 8]>::try_from(src) else {
+                break;
+            };
+            let tmp = *tmp;
+            if let Some(dst) = self.buf.get_mut(i..i + 8) {
+                if let Ok(dst) = <&mut [u8; 8]>::try_from(dst) {
+                    *dst = tmp;
+                }
+            }
+            i += 8;
+        }
+        while i < keep {
+            let b = self.buf.get(shift + i).copied();
+            if let (Some(b), Some(d)) = (b, self.buf.get_mut(i)) {
+                *d = b;
+            }
+            i += 1;
+        }
         self.buf[keep..keep + n].copy_from_slice(frame_main);
         self.len = (keep + n) as u16;
         if main_data_begin > keep {

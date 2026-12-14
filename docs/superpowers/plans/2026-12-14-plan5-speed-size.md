@@ -81,8 +81,8 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Reservoir `copy_within` → checked byte loop (drops the 968 B
   `compiler_builtins` memmove from the size build): +840k instr (+0.37%,
   ~4–6 instr/byte over the ≤511 B/frame shift). Same poor rate as EXP43
-  packing; deferred to the T8 bundle (a chunked copy via an 8-byte scratch
-  could recover most of it if T8 becomes binding).
+  packing. **Superseded**: the chunked 8-byte-scratch copy recovers the
+  saving at +185k instr (+0.08%) — kept (see the reservoir commit).
 - opt-level "z" for `release-size`: fails the panic-free link (bounds
   checks the "s" build elides survive at "z"). The size build stays at "s"
   (fat LTO + 1 codegen unit already set).
