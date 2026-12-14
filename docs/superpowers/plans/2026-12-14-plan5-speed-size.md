@@ -67,6 +67,9 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- Accumulator `BitReader` (u64 refill instead of 5-byte `peek` reloads):
+  +13.3M instr (+5.9%) and +5.9 KiB text on ARM — fill/skip overhead per read
+  exceeds the reload saved; the stateless 5-byte `peek` is better on ARM1176.
 - Hybrid `win()` row-slice restructure (hoist `w.min`/`i.min` clamps):
   identical instruction count (O3 already hoists/CSEs them; loop ranges prove
   `i < 36`). Direct `y[2*m]` indexing in `dct4_18` fails the panic-free
