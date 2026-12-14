@@ -316,8 +316,9 @@ impl Decoder {
         // LSF intensity stereo reads the right channel's scalefactors differently.
         let intensity = h.mode == Mode::JointStereo && h.mode_extension & 1 != 0;
         let mut start = 0;
-        // The per-granule and per-channel arrays are walked with iterators, not indexed by gr
-        // and ch: no bounds checks, so no panic path at any optimisation level (SPEC 3).
+        // The per-granule arrays are walked with iterators (gr) and the channels with
+        // checked indexes (ch, plan 5): no bounds checks that panic, so no panic path at
+        // any optimisation level (SPEC 3).
         for (gr, gcs) in si.gr.iter().enumerate().take(ngr) {
             let end = Self::decode_channels(
                 h, si, gr, gcs, data, sf, xr, work, nch, intensity, &mut start,
@@ -325,12 +326,15 @@ impl Decoder {
             if nch == 2 {
                 stereo::process(h, &gcs[1], &sf[1], xr, end);
             }
-            let chans = xr
-                .iter_mut()
-                .zip(gcs)
-                .zip(overlap.iter_mut())
-                .zip(synth.iter_mut());
-            for (ch, (((xr_ch, gc), ov), syn)) in chans.enumerate().take(nch) {
+            for ch in 0..nch {
+                let (Some(xr_ch), Some(gc), Some(ov), Some(syn)) = (
+                    xr.get_mut(ch),
+                    gcs.get(ch),
+                    overlap.get_mut(ch),
+                    synth.get_mut(ch),
+                ) else {
+                    break;
+                };
                 let (slots, _) = work.as_chunks_mut::<32>();
                 // Never fails: `work` is an [i32; 576], always 18 chunks of 32.
                 let Ok(out) = <&mut [[i32; 32]; 18]>::try_from(slots) else {

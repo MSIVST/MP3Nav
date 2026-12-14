@@ -93,6 +93,10 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - opt-level "z" for `release-size`: fails the panic-free link (bounds
   checks the "s" build elides survive at "z"). The size build stays at "s"
   (fat LTO + 1 codegen unit already set).
+- Index-based `requantize` band loops (put closure → indexed `get` loop):
+  +1.77M instr (+0.80%) and +1,108 B `-s` text — the zip/take/skip chain
+  with the out-of-line closure was better here (contrast `decode_channels`,
+  where indexing won −1.40% by enabling inlining). Reverted.
 - In-place DCT-II-32 graph (butterfly + reversed-h DCT-IV + shuffle):
   arithmetic identical (Lin graph test passed), `-s` stack peak −104 B and
   `-s` text −328 B, but O3 `dct32` +165,456 instr (+0.07% total — memory
