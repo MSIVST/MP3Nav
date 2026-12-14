@@ -175,19 +175,29 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
     for (v, &e) in v[1..].iter_mut().zip(&L::ROTS[PRE18..PRE18 + 8]) {
         *v = L::rot(v.0, v.1, e);
     }
-    let mut a = [[(L::ZERO, L::ZERO); 3]; 3];
-    for (n2, a) in a.iter_mut().enumerate() {
-        *a = dft3(v[n2], v[n2 + 3], v[n2 + 6]);
+    // First DFT3 stage in place, transposed (plan 5): slot 3*m1 + n2 holds a[n2][m1], so
+    // stage n2 reads slots n2, n2+3, n2+6 and overwrites exactly those — one array instead
+    // of two in `long_subband`'s frame (the pair was 288 B of the i64 lane's 432 B of
+    // DCT locals at opt-level "s").
+    for n2 in 0..3 {
+        let r = dft3(v[n2], v[n2 + 3], v[n2 + 6]);
+        v[n2] = r[0];
+        v[n2 + 3] = r[1];
+        v[n2 + 6] = r[2];
     }
-    // W9^(n2 m1): W9^1, W9^2, W9^2, W9^4 (entries 0, 1, 1, 2 of the W9 group).
+    // W9^(n2 m1) on a[m1][n2] = v[3*m1 + n2]: v[4] = a[1][1] (W9^1), v[5] = a[1][2] and
+    // v[7] = a[2][1] (W9^2), v[8] = a[2][2] (W9^4).
     let tw = &L::ROTS[W9..W9 + 3];
-    let [_, [_, a11, a12], [_, a21, a22]] = &mut a;
-    for (v, e) in [(a11, tw[0]), (a12, tw[1]), (a21, tw[1]), (a22, tw[2])] {
-        *v = L::rot(v.0, v.1, e);
-    }
+    v[4] = L::rot(v[4].0, v[4].1, tw[0]);
+    v[5] = L::rot(v[5].0, v[5].1, tw[1]);
+    v[7] = L::rot(v[7].0, v[7].1, tw[1]);
+    v[8] = L::rot(v[8].0, v[8].1, tw[2]);
     let mut y = [L::ZERO; 18];
     for m1 in 0..3 {
-        for (m2, (re, im)) in dft3(a[0][m1], a[1][m1], a[2][m1]).into_iter().enumerate() {
+        for (m2, (re, im)) in dft3(v[3 * m1], v[3 * m1 + 1], v[3 * m1 + 2])
+            .into_iter()
+            .enumerate()
+        {
             let m = m1 + 3 * m2;
             let (zr, zi) = L::rot(re, im, L::ROTS[POST18 + m]);
             // m <= 8; `get_mut` keeps this free of panic paths at every optimisation level.
