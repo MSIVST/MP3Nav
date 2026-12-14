@@ -56,8 +56,13 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    1,848 → 1,800 B at O3 (static chain: `frame_l3` 968 → 920 B frame,
    `long_subband<i64>` 648 B). Outlining `hybrid()` instead raised the chain
    (frame_l3 back to 968 B + hybrid 184 B; measured 2,032 B) — reverted.
-   Remaining big frames: `frame_l3` itself (920 B) and `long_subband<i64>`
-   (648 B); the final 1,024 B gate needs structural work in both.
+   Remaining big frames: `frame_l3` itself (856 B at O3 after the
+   `SideInfo`-in-state move, `5739a98`: stack 1,864 → 1,808 B, speed −0.15%)
+   and `long_subband<i64>` (648 B); the final 1,024 B gate needs structural
+   work in both. Outlining the synthesis loop was assessed by frame
+   arithmetic (helper frame ≈ locals moved, chain unchanged or worse on the
+   i64 setter) and not tried; the in-place `dct4_18` transpose is in
+   (`309a964`: −136/−72 B at a +1,520 B text cost).
 6. **T8 size (≤40,960 B).** rodata is 17,684 B (Huffman LUT dominates) and
    text 35,116 B in the `-s` stream build. Options: more compact LUT
    encoding (speed trade), code sharing between frame/stream paths, and
@@ -73,6 +78,9 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`peek(bits)` was already efficient; variable shifts cost more).
 - Stereo `mul` clamp via `try_from`: identical instruction count (compiler
   emits the same saturation sequence as `clamp`).
+- opt-level "z" for `release-size`: fails the panic-free link (bounds
+  checks the "s" build elides survive at "z"). The size build stays at "s"
+  (fat LTO + 1 codegen unit already set).
 - In-place DCT-II-32 graph (butterfly + reversed-h DCT-IV + shuffle):
   arithmetic identical (Lin graph test passed), `-s` stack peak −104 B and
   `-s` text −328 B, but O3 `dct32` +165,456 instr (+0.07% total — memory
