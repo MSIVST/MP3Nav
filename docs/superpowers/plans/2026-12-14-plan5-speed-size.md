@@ -93,6 +93,11 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - opt-level "z" for `release-size`: fails the panic-free link (bounds
   checks the "s" build elides survive at "z"). The size build stays at "s"
   (fat LTO + 1 codegen unit already set).
+- `BitReader::peek8` 2-byte fast path for `huffman::symbol` (all LUT peeks
+  ≤8 bits): first version lacked the window mask (caught by
+  `intensity_top_band_end_to_end`); fixed, it measured −38k instr net
+  (−0.02%, `symbol` −1.9M absorbed by inlining reshuffle) for +284 B text.
+  Reverted.
 - Index-based `requantize` band loops (put closure → indexed `get` loop):
   +1.77M instr (+0.80%) and +1,108 B `-s` text — the zip/take/skip chain
   with the out-of-line closure was better here (contrast `decode_channels`,
