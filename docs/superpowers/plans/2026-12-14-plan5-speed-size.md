@@ -51,7 +51,13 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    per-callsite patches (see rejected experiments).
 5. **T7 stack (≤1024 B).** Current peak 1,932 B is set by the i64 IMDCT path
    on damaged data. Further `#[inline(never)]` splits (as in plans 2–3) trade
-   calls for stack; measure both T7 and T3 per split.
+   calls for stack; measure both T7 and T3 per split. Done: `stereo::process`
+   outlined (`65f32bd`) — measured peak on the 29-file damaged frame subset
+   1,848 → 1,800 B at O3 (static chain: `frame_l3` 968 → 920 B frame,
+   `long_subband<i64>` 648 B). Outlining `hybrid()` instead raised the chain
+   (frame_l3 back to 968 B + hybrid 184 B; measured 2,032 B) — reverted.
+   Remaining big frames: `frame_l3` itself (920 B) and `long_subband<i64>`
+   (648 B); the final 1,024 B gate needs structural work in both.
 6. **T8 size (≤40,960 B).** rodata is 17,684 B (Huffman LUT dominates) and
    text 35,116 B in the `-s` stream build. Options: more compact LUT
    encoding (speed trade), code sharing between frame/stream paths, and
