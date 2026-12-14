@@ -1,0 +1,86 @@
+# MP3Nav-RS Plan 5: Speed and Size Implementation Plan
+
+**Goal:** Meet SPEC §1's final gates: T3 ≤ 11.9, T4 ≤ 14.1, T5 ≤ 16.9 M instr/s,
+T7 ≤ 1,024 B stack, T8 ≤ 40,960 B code+tables (size build, stream API linked),
+without breaking T1/T2 precision, §5 per-stage bounds, §7 bounded work, or the
+panic-free ARM link.
+
+**Status at plan start** (branch `plan5-speed-size`, stacked on plan 4, after
+`006bdf3` + `824e7c2`): T3 ≈ 22.7 M/s, T7 1,932 B, T8 67,827 B (stream) /
+52,200 B (frame). All measured on ARM1176 emulation (Unicorn), never hardware.
+
+## Measured baseline (2026-12-14, O3, `music_128k_stereo.mp3`)
+
+Block-hook PC histogram by symbol (`target/arm/profile.py`, scratch tooling;
+total 227,545,741 instructions ≈ 22.7 M/s over ~10 s of audio):
+
+| Symbol | Share | Notes |
+|---|---|---|
+| `Synth::slot` (window sums) | 26.5% | 512 i64 mults/slot; ~2,180 instr/slot/channel |
+| `hybrid::long_subband` (both lanes) | 19.0% | DCT-IV18: 21 rots + 6 DFT3 + 36 window mults per subband |
+| `synth::dct32` | 15.1% | 109 mults in 26 rots; function is 5,292 B static, stack-array graph |
+| `decoder::frame_l3` | 13.1% | Mostly inlined `stereo::process` (MS i64 mul/clamp per line) + hybrid glue |
+| Huffman (`symbol`+`decode`+`value`) | 12.8% | Multi-level LUT, `peek` per level |
+| `requantize` (+ closure) | 9.6% | After the EXP43 table (`006bdf3`, −0.94%) |
+
+Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
+`long_subband<i64>` 8,176 B, `long_subband<i32>` 3,508 B, `Synth::slot` 2,596 B.
+
+## Workstreams (in expected-value order)
+
+1. **Synthesis DCT/window (41.6% combined).** The `dct2_32` graph passes
+   `[L; N]` arrays by value through `split`/`interleave`/`dct4`; disassembly
+   shows per-element stack spills. An in-place formulation on one `[i32; 32]`
+   buffer (decimation-in-place, same rotations) should recover most spill
+   overhead. Any reordering of rounding steps must re-pass SPEC §5's synthesis
+   bound (RMS ≤ 0.02, max ≤ 0.1 LSB vs f64 Annex A, `synth.rs` tests) and the
+   `dct_graph_is_dct2_within_headroom` L1 argument. The window's 512 mults are
+   the exact FIR cost; reducing them needs a fast-polyphase identity, not
+   reformatting — investigate only with a proven identity and §5 re-checks.
+2. **IMDCT-36 rotations (in `long_subband`'s 19%).** 21 rots + 6×DFT3 per
+   subband. `Lane::rot` for `i32` does `r.min(len-1)` clamps and bounds-checked
+   table loads (hybrid.rs:92-99); passing `[cos, sin]` values like synth does
+   removes the clamp. Split-radix DCT-IV variants are a later, riskier step.
+3. **Stereo MS (inside `frame_l3`'s 13.1%).** Per line: 2 i64 mults + rounding
+   + i64 clamp. Precision budget (§5 stereo ≤ 16 Q26 units) forbids narrower
+   constants at extreme magnitudes; keep Q31 exactness. Look at loop-level
+   structure (limit lines already applied) rather than per-line formulas.
+4. **Huffman bit supply (12.8%).** `BitReader::peek` reloads 5 bytes per call.
+   A refillable accumulator reader would touch every caller (scalefactors,
+   CRC, L12) — do it as one change with the §7 work counters re-checked, not
+   per-callsite patches (see rejected experiments).
+5. **T7 stack (≤1024 B).** Current peak 1,932 B is set by the i64 IMDCT path
+   on damaged data. Further `#[inline(never)]` splits (as in plans 2–3) trade
+   calls for stack; measure both T7 and T3 per split.
+6. **T8 size (≤40,960 B).** rodata is 17,684 B (Huffman LUT dominates) and
+   text 35,116 B in the `-s` stream build. Options: more compact LUT
+   encoding (speed trade), code sharing between frame/stream paths, and
+   opt-profile tuning. The EXP43 table (+1 KiB rodata, `006bdf3`) must be
+   reconsidered here: a 14-entry threshold table or packed nibbles trade its
+   −0.94% speed back for size if needed.
+
+## Rejected experiments (measured, do not retry)
+
+- Stereo `mul` power-of-two fast path: +445k instr (checks cost more on the MS
+  path than intensity savings repay).
+- Huffman `symbol` hoisted 32-bit window: +1.05M instr in `symbol`
+  (`peek(bits)` was already efficient; variable shifts cost more).
+- Stereo `mul` clamp via `try_from`: identical instruction count (compiler
+  emits the same saturation sequence as `clamp`).
+- minimp3's synth/IMDCT: float + SIMD (`f4` vectors) — not transferable under
+  SPEC §3's no-float rule for `mp3nav-core`.
+
+## Verification protocol (per optimization)
+
+1. Host: `cargo test --locked --workspace`, `tools/precision.py`
+   (PRECISION GATE PASS), `tools/stream_checks.py`, `tools/work_checks.py`.
+2. ARM: `tools/arm/build_arm.py` (panic link proof, sizes) + profile delta on
+   `music_128k_stereo` (and 320k for T4) via `target/arm/profile.py`.
+   Optimizations that regress total instructions are reverted with the
+   numbers recorded in the commit message.
+3. Bit-exactness: optimizations that only reorder exact integer arithmetic
+   must produce identical PCM hashes on the gates' file sets; anything that
+   changes rounding must re-pass §5's per-stage host bounds and T1/T2.
+4. Milestones: full `tools/arm/gates.py --require-music` and the replay gate
+   at each workstream boundary; T3/T4/T5/T7/T8 recomputed and recorded in
+   README's measured tables.
