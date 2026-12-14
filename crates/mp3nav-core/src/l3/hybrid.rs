@@ -192,22 +192,54 @@ fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
     v[5] = L::rot(v[5].0, v[5].1, tw[1]);
     v[7] = L::rot(v[7].0, v[7].1, tw[1]);
     v[8] = L::rot(v[8].0, v[8].1, tw[2]);
-    let mut y = [L::ZERO; 18];
+    // Second DFT3 stage in place over `v` viewed as 18 reals (slot 2i = v[i].0, slot
+    // 2i+1 = v[i].1; plan 5): each m1 iteration's writes (flat slots 2m and 17-2m for
+    // m = m1, m1+3, m1+6) stay clear of its own reads (already in the dft3 result), and
+    // the slots a later iteration still needs are saved in scalars across the writes:
+    // after m1 = 0, v[3].0 / v[5].1 / v[6].0 / v[8].1; after m1 = 1, v[7].0 / v[7].1.
+    // This drops the separate [L; 18] output array from `long_subband`'s frame.
+    // The loop body is shared (plan 5): the unrolled form cost 2.3 KiB of size-build text
+    // for the same O3 speed (O3 unrolls it anyway).
     for m1 in 0..3 {
-        for (m2, (re, im)) in dft3(v[3 * m1], v[3 * m1 + 1], v[3 * m1 + 2])
+        let (s30, s51, s60, s81, s70, s71) = match m1 {
+            0 => (v[3].0, v[5].1, v[6].0, v[8].1, L::ZERO, L::ZERO),
+            1 => (L::ZERO, L::ZERO, L::ZERO, L::ZERO, v[7].0, v[7].1),
+            _ => (L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO),
+        };
+        let at = |i: usize| v.get(i).copied().unwrap_or((L::ZERO, L::ZERO));
+        for (m2, (re, im)) in dft3(at(3 * m1), at(3 * m1 + 1), at(3 * m1 + 2))
             .into_iter()
             .enumerate()
         {
             let m = m1 + 3 * m2;
             let (zr, zi) = L::rot(re, im, L::ROTS[POST18 + m]);
-            // m <= 8; `get_mut` keeps this free of panic paths at every optimisation level.
-            if let Some(v) = y.get_mut(2 * m) {
-                *v = zr;
+            // `get_mut` keeps this free of panic paths at every optimisation level (the
+            // computed indexes are not provable at opt-level "s").
+            if let Some(slot) = v.get_mut(m) {
+                slot.0 = zr;
             }
-            if let Some(v) = y.get_mut(17 - 2 * m) {
-                *v = -zi;
+            if let Some(slot) = v.get_mut(8 - m) {
+                slot.1 = -zi;
             }
         }
+        match m1 {
+            0 => {
+                v[3].0 = s30;
+                v[5].1 = s51;
+                v[6].0 = s60;
+                v[8].1 = s81;
+            }
+            1 => {
+                v[7].0 = s70;
+                v[7].1 = s71;
+            }
+            _ => {}
+        }
+    }
+    let mut y = [L::ZERO; 18];
+    for i in 0..9 {
+        y[2 * i] = v[i].0;
+        y[2 * i + 1] = v[i].1;
     }
     y
 }
