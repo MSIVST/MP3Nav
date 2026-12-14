@@ -93,6 +93,10 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - opt-level "z" for `release-size`: fails the panic-free link (bounds
   checks the "s" build elides survive at "z"). The size build stays at "s"
   (fat LTO + 1 codegen unit already set).
+- Force-inlining `dct32` into `Synth::slot`: +10.0M instr (+4.5%) —
+  register allocation across the merged slot+DCT body spills more than
+  the call saves. Reverted. (EXP43 nibble packing is also moot at
+  TABLE_LEN 256: −128 B for the same +0.42% — superseded by the shrink.)
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
