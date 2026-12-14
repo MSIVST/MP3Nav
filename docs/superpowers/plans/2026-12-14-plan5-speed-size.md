@@ -9,6 +9,16 @@ panic-free ARM link.
 `006bdf3` + `824e7c2`): T3 ≈ 22.7 M/s, T7 1,932 B, T8 67,827 B (stream) /
 52,200 B (frame). All measured on ARM1176 emulation (Unicorn), never hardware.
 
+**Status 2026-12-14 evening** (HEAD `f406e33`+`67d081d`, gates run 5 PASS):
+T3 22.36, T4 27.04, T5 31.03 M/s; T7 1,808/1,796 B; T8 51,116 B (frame) /
+66,647 B (stream). Kept wins since plan start: EXP43 table, TABLE_LEN 256
+(−3,840 B rodata), zero-slot DCT guard, hybrid rotation entries, in-place
+`dct4_18` stages (−0.74% stage 3), chunked reservoir shift (memmove gone),
+`SideInfo` in state, index-based `decode_channels` (−1.40%). Everything
+else tried measured neutral-or-worse (see Rejected experiments); the
+remaining gaps need algorithmic redesigns (workstreams 1–2) or the T8
+bundle decision (workstream 6).
+
 ## Measured baseline (2026-12-14, O3, `music_128k_stereo.mp3`)
 
 Block-hook PC histogram by symbol (`target/arm/profile.py`, scratch tooling;
@@ -37,18 +47,32 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    `dct_graph_is_dct2_within_headroom` L1 argument. The window's 512 mults are
    the exact FIR cost; reducing them needs a fast-polyphase identity, not
    reformatting — investigate only with a proven identity and §5 re-checks.
+   **Outcome:** in-place graph implemented and measured +0.07% O3 (rejected,
+   see below); window factoring exhausted exactly (zero cross-output tap
+   coincidences; only `out_0` pairs, −0.06% for +560 B — rejected).
 2. **IMDCT-36 rotations (in `long_subband`'s 19%).** 21 rots + 6×DFT3 per
    subband. `Lane::rot` for `i32` does `r.min(len-1)` clamps and bounds-checked
    table loads (hybrid.rs:92-99); passing `[cos, sin]` values like synth does
    removes the clamp. Split-radix DCT-IV variants are a later, riskier step.
+   **Done:** rotation entries via lane `ROTS` slices (`9077ae9`, −0.17%);
+   in-place transposed DFT stage (`309a964`) and in-place stage-3 output
+   with scalar saves (`a873b08`+fix `f406e33`, −1.30% combined). Remaining:
+   split-radix DCT-IV (research-grade).
 3. **Stereo MS (inside `frame_l3`'s 13.1%).** Per line: 2 i64 mults + rounding
    + i64 clamp. Precision budget (§5 stereo ≤ 16 Q26 units) forbids narrower
    constants at extreme magnitudes; keep Q31 exactness. Look at loop-level
    structure (limit lines already applied) rather than per-line formulas.
+   **Outcome:** per-band pow2-factor specialization measured zero-effect
+   (intensity coding rare in the excerpts); MS formulations all identical
+   codegen. Stereo is now a separate frame (`stereo::process`, 176 B).
 4. **Huffman bit supply (12.8%).** `BitReader::peek` reloads 5 bytes per call.
    A refillable accumulator reader would touch every caller (scalefactors,
    CRC, L12) — do it as one change with the §7 work counters re-checked, not
    per-callsite patches (see rejected experiments).
+   **Outcome:** all variants measured (accumulator +5.9%, hoisted window
+   +1.05M, peek8 −0.02% net, sign-bit +0.06%, batched signs +0.97% at 128k).
+   The stateless peek is optimal on this target/compiler; canonical decode
+   would be slower than the LUT walk. Closed unless a new idea appears.
 5. **T7 stack (≤1024 B).** Current peak 1,932 B is set by the i64 IMDCT path
    on damaged data. Further `#[inline(never)]` splits (as in plans 2–3) trade
    calls for stack; measure both T7 and T3 per split. Done: `stereo::process`
@@ -63,12 +87,12 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    arithmetic (helper frame ≈ locals moved, chain unchanged or worse on the
    i64 setter) and not tried; the in-place `dct4_18` transpose is in
    (`309a964`: −136/−72 B at a +1,520 B text cost).
-6. **T8 size (≤40,960 B).** rodata is 17,684 B (Huffman LUT dominates) and
-   text 35,116 B in the `-s` stream build. Options: more compact LUT
-   encoding (speed trade), code sharing between frame/stream paths, and
-   opt-profile tuning. The EXP43 table (+1 KiB rodata, `006bdf3`) must be
-   reconsidered here: a 14-entry threshold table or packed nibbles trade its
-   −0.94% speed back for size if needed.
+6. **T8 size (≤40,960 B).** rodata is now 13,844 B (TABLE_LEN 256 shrink
+   landed, −3,840 B) and text 37,272 B frame / 52,792 B stream at `-s`.
+   Remaining bundle candidates, each measured poor alone: LUT 13-bit
+   packing (−1,006 B for ~+3% Huffman), full memcpy elimination (~536 B,
+   hot-copy speed risk). Decide as one bundle against the T3 margin when
+   T8 becomes binding; opt-level "z" is unavailable (panic link).
 
 ## Rejected experiments (measured, do not retry)
 
