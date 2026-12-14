@@ -36,6 +36,18 @@ static POW43: [u32; TABLE_LEN] = {
     t
 };
 
+/// `exp43(n)` for 1 <= n < TABLE_LEN (entry 0 unused), 1 KiB; `line` reads it instead of
+/// recomputing two squarings and a division of 3 per non-zero line (plan 5).
+static EXP43: [u8; TABLE_LEN] = {
+    let mut t = [0; TABLE_LEN];
+    let mut n = 1;
+    while n < TABLE_LEN {
+        t[n] = exp43(n as u32) as u8;
+        n += 1;
+    }
+    t
+};
+
 /// floor(log2 n^(4/3)) = floor(floor(log2 n^4) / 3), for 1 <= n <= MAX_IS (n^4 < 2^53).
 const fn exp43(n: u32) -> u32 {
     let n2 = n as u64 * n as u64;
@@ -45,8 +57,13 @@ const fn exp43(n: u32) -> u32 {
 /// Mantissa M of n^(4/3) = M 2^(exp43(n) - 31), truncated, for 1 <= n <= MAX_IS: the integer
 /// cube root of n^4 2^(3 (31 - E)), which lies in [2^93, 2^96), found bit by bit.
 const fn mant43(n: u32) -> u32 {
+    mant43_e(n, exp43(n))
+}
+
+/// `mant43` with `exp43(n)` already computed (plan 5: `line` must not compute it twice).
+const fn mant43_e(n: u32, e: u32) -> u32 {
     let n2 = n as u64 * n as u64;
-    let cube = ((n2 * n2) as u128) << (3 * (31 - exp43(n)));
+    let cube = ((n2 * n2) as u128) << (3 * (31 - e));
     let mut m: u64 = 1 << 31;
     let mut bit: u64 = 1 << 30;
     while bit != 0 {
@@ -66,14 +83,15 @@ fn line(v: i32, e4: i32) -> i32 {
     if n == 0 {
         return 0;
     }
-    let m = if (n as usize) < TABLE_LEN {
-        POW43[n as usize]
+    let (m, e) = if (n as usize) < TABLE_LEN {
+        (POW43[n as usize], EXP43[n as usize] as u32)
     } else {
-        mant43(n)
+        let e = exp43(n);
+        (mant43_e(n, e), e)
     };
     // xr 2^26 = M 2^(E - 31) F 2^(e4 >> 2) 2^(-31) 2^26 = M F / 2^s, with M F in [2^62, 2^64).
     let p = m as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64;
-    let s = 36 - (e4 >> 2) - exp43(n) as i32;
+    let s = 36 - (e4 >> 2) - e as i32;
     let mag = if s < 32 {
         1 << 31 // at least 2^62 / 2^31: out of range either way
     } else if s > 64 {
