@@ -96,8 +96,8 @@ opt-level "z" (breaks panic link).
 5. Look at the hot loops' machine code, not only the profile: the 2026-12-15
    wins (stereo at 39 instructions a line, a 64-bit variable shift per
    requantised line) were plain there and invisible in the symbol shares.
-   `iter().enumerate()` in place of an index, or a missing `take(8)`, cost
-   8 to 13% of `Synth::slot`: measure every tidy-up.
+   In `Synth::slot`, `iter().enumerate()` in place of an index cost 8%, a
+   missing `take(8)` 4%, both together 13%: measure every tidy-up.
 6. Changing any rounding makes `tools/fw/mp3nav_pcm_rs.json` stale: re-record
    it and compare with `stream_dump` (missed in `93b5d87`).
 7. Frame-size effects of outlining are non-compositional: measure the
