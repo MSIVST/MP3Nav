@@ -209,8 +209,8 @@ fn copy_row(dst: &mut [i32; 32], src: &[i32; 32]) {
     d1.copy_from_slice(s1);
 }
 
-/// Arithmetic of the DCT graph: `i32` in the decoder (Q24 values, Q31 constants, 64-bit
-/// products rounded to nearest, halves up); the tests run the same graph on linear forms.
+/// Arithmetic of the DCT graph: `i32` in the decoder (Q24 values, Q31 constants, products by
+/// `mulh`); the tests run the same graph on linear forms.
 trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> {
     const ZERO: Self;
     /// (a + ib) e^(-it) for r = [cos t, sin t] in Q31.
@@ -222,15 +222,19 @@ trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> 
 impl Lane for i32 {
     const ZERO: i32 = 0;
     fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
-        let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
-        (
-            ((a * c + b * s + (1 << 30)) >> 31) as i32,
-            ((b * c - a * s + (1 << 30)) >> 31) as i32,
-        )
+        (2 * (mulh(a, c) + mulh(b, s)), 2 * (mulh(b, c) - mulh(a, s)))
     }
     fn mul_sqrt1_2(self) -> i32 {
-        ((self as i64 * SQRT1_2 as i64 + (1 << 30)) >> 31) as i32
+        2 * mulh(self, SQRT1_2)
     }
+}
+
+/// floor(a b / 2^32). ARMv6 does this in one instruction (`smmul`, or `smmla` with the sum
+/// after it), against about six for a rounded 64-bit product; LLVM does not select the rounding
+/// forms (`smmulr`) for `+ (1 << 31)`. A Q31 product is twice this, at most 2 units low.
+#[inline(always)]
+fn mulh(a: i32, b: i32) -> i32 {
+    ((a as i64 * b as i64) >> 32) as i32
 }
 
 /// A complex value (re, im).
