@@ -23,6 +23,9 @@ bundle decision (workstream 6).
 50,856 B (frame) / 66,387 B (stream). Added: `huffman::symbol` inlining, high-word multiplies in the
 synthesis DCT (workstream 7).
 
+**Status 2026-12-15, later** (gates run 7 PASS): T3 16.25, T4 19.44, T5 23.23 M/s; T7 1,720/1,780 B;
+T8 51,932 B (frame) / 67,463 B (stream). Added: workstream 8.
+
 ## Measured baseline (2026-12-14, O3, `music_128k_stereo.mp3`)
 
 Block-hook PC histogram by symbol (`target/arm/profile.py`, scratch tooling;
@@ -107,15 +110,39 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    - **Synthesis DCT: done** (`synth.rs` `mulh`): 218,920,075 -> 210,371,515 at 128k (-3.9%),
      262,819,482 -> 254,270,922 at 320k (-3.3%), text -1,316 B O3 / -348 B `-s`. Synthesis error RMS
      0.0037 -> 0.0112 LSB (bound 0.02); worst file 0.2896 -> 0.2898 LSB.
-   - **Hybrid i32 lane: open, needs a decision.** With `rot`, `sqrt3_2` and `win` on `mulh` as well:
-     about -10% (196.8M and 238.5M) and T1/T2 still pass (0.2900), but the worst hybrid error is
-     19.6 Q26 units with a +1 bias correction, against SPEC 5's 16 (6.6 today). Either raise the
-     bound (16 units are 0.008 LSB) or find a rounding that fits it.
+   - **Hybrid i32 lane: done in workstream 8.** In Q26 the worst error was 19.6 units against
+     SPEC 5's 16; one guard bit (Q27) brings it inside.
+
+8. **Machine-code pass over the hot loops (2026-12-15).** 210,371,515 -> 162,598,923 at 128k (-22.7%),
+   254,270,922 -> 194,531,039 at 320k (-23.5%). Hybrid and Layer I/II were measured first, on
+   run 6's code; requantiser, stereo and alias each alone on top of those two; the rest on top of
+   all five (128k / 320k):
+   - Hybrid i32 lane on `mulh` in Q27: -7.5% / -7.4%. The window product needs no doubling. The i32
+     path now takes |x| < 2^26. Worst hybrid error 14.6 Q26 units over 1.04e8 samples (bound 16).
+   - Requantiser on the high word of the product, slow path out of line: -5.3% / -8.0%, exact.
+   - MS stereo on `mulh`: -3.1% / -0.6%. It was 39 instructions a line.
+   - Alias sums rounded at the high word: -2.5% / -2.3%. Two `mulh` per sum break the bound (21).
+   - Huffman reads words (`WordReader`), kept in channel 1's idle line buffer: -2.4% / -2.8%.
+   - Odd and even subbands in separate loops: -1.6% / -1.4%. One window sum at a time: -1.4% / -1.2%.
+     DCT input magnitude by `v ^ (v >> 31)`: -0.8% / -0.6%.
+   - Layer I/II code at `optimize(size)`: no speed effect on Layer III, -4.4 KB, so the opt-level 3
+     firmware blob fits its slot.
+   - **Not taken: the window loop as one `global_asm!` function** (72 instructions per output pair,
+     `ldm` of four taps, `smlal`): another -13.7% / -11.3%, needs `unsafe`. Inline `asm!` for the
+     sums only gave -4.3% / -3.5%: the compiler spills around it.
 
 ## Rejected experiments (measured, do not retry)
 
 - Rounded high-word products (`(a b + 2^31) >> 32`, then doubled) in the DCT and IMDCT: +2.4% at
   128k. LLVM emits `umull` and sign fix-ups, no `smmulr`.
+- LLVM flags (2026-12-15): `-unroll-full-max-count=4` +31%, `-unroll-threshold=100` +18%,
+  `-pre-RA-sched=source` +16%; `list-burr`, `-enable-misched=false`, `-misched=ilpmin` no change.
+- Window sums in out-of-line functions: one per output +0.6%, per pair +7.7%, per two pairs +15%.
+- DCT input rounding as `(v + 2) >> 2` in a separate unshifted path: +2.0% with the path around the
+  DCT, no change around the map alone.
+- Skipping the zero fill after the last Huffman line: -0.4% at 128k, +0.3% at 320k.
+- Taking subbands above the last non-zero line as silent without looking at them: -0.3%, and wrong
+  unless it allows for the 8 lines alias reduction adds (`18 sb >= nz + 8`).
 - 32-bit accumulators in the window sums (taps in Q27, `smmla`): slower (+0.8%) and over the
   synthesis bound (RMS 0.072 LSB).
 

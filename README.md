@@ -73,14 +73,14 @@ Toolchain: rustc 1.98.0-nightly (f28ac764c, commit-date 2026-06-23, LLVM 22.1.7)
 
 | # | Target (plan 1 gate) | Measured | Files | Result |
 |---|---|---|---|---|
-| T1 | RMS error vs FFmpeg float ≤ 0.31 LSB | 0.2898 worst (`m1_cbr192_joint_sweep`) | the 22 files of the host gate: Layer III `valid/` (12), `container/` (8), 2 music excerpts | pass |
+| T1 | RMS error vs FFmpeg float ≤ 0.31 LSB | 0.2899 worst (`m1_cbr192_joint_sweep`) | the 22 files of the host gate: Layer III `valid/` (12), `container/` (8), 2 music excerpts | pass |
 | T2 | Worst sample error ≤ 2 LSB | 0.68 (`m25_cbr32_11k_joint_sweep`) | same 22 | pass |
-| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 21.02 (`-s`: 31.21); Helix 11.9 | `music_128k_stereo.mp3` | pass |
-| T4 | ≤ 28.2, 320 kbit/s music | 25.41 (`-s`: 37.60); Helix 14.1 | `music_320k_stereo.mp3` | pass |
-| T5 | Worst single frame ≤ 33.8 M instr/s | 29.37 (`-s`: 44.51; `music_320k_stereo`, whose loud frames reach the `mant43` fallback past TABLE_LEN 256); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.37 | same 22 | pass |
+| T3 | ≤ 23.8 M instr per audio second, 128 kbit/s music | 16.25 (`-s`: 28.59); Helix 11.9 | `music_128k_stereo.mp3` | pass |
+| T4 | ≤ 28.2, 320 kbit/s music | 19.44 (`-s`: 32.87); Helix 14.1 | `music_320k_stereo.mp3` | pass |
+| T5 | Worst single frame ≤ 33.8 M instr/s | 23.23 (`-s`: 39.36; `music_320k_stereo`, whose loud frames reach the `mant43` fallback past TABLE_LEN 256); the false sync inside ID3v2 album art that set it before (`id3v24_art_footer_vbr2_v1`, 32.38) is now dropped as `Bad` by the §7 junk rule, and that file peaks at 24.37 | same 22 | pass |
 | T6 | Decoder state ≤ 24,576 B | 22,440 (`mp3nav_frame_memsize()`; grew by the in-state `SideInfo` field in plan 5) | every run (137 per build) | pass |
-| T7 | Peak stack ≤ 2,048 B | O3 / `-s` peaks over all 137 frame runs: 1,816 / 1,788 (plan 5 outlines: `stereo::process`, the granule channel-decode loop, and the in-place DFT stage in `dct4_18`; at plan 4 they were 1,872 / 1,932, and the `-s` peak briefly touched 2,012 mid-plan-5 before the last two). The 22 Layer III gate files: 1,564 / 1,940 at plan 5 start. Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
-| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | frame API build: 50,856 (text 37,012, rodata 13,844 after the TABLE_LEN 256 shrink and chunked reservoir copy); plan 2: 51,740; plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames). Build with the stream API linked (`mp3nav_rs_s_stream`): 66,387 (text 52,532, rodata 13,855) | `mp3nav_rs_s` link map | reported |
+| T7 | Peak stack ≤ 2,048 B | O3 / `-s` peaks over all 137 frame runs: 1,720 / 1,780 (plan 5 outlines: `stereo::process`, the granule channel-decode loop, and the in-place DFT stage in `dct4_18`; at plan 4 they were 1,872 / 1,932, and the `-s` peak briefly touched 2,012 mid-plan-5 before the last two). The 22 Layer III gate files: 1,564 / 1,940 at plan 5 start. Layer I/II was 2,148 / 2,572 before `Side` moved into `Decoder` and the Layer III, parse and granule bodies became separate (`#[inline(never)]`) frames | every run (137 per build) | pass |
+| T8 | Code + tables, size-optimised build (reported; final gate 40,960) | frame API build: 51,932 (text 38,084, rodata 13,848 after the TABLE_LEN 256 shrink and chunked reservoir copy); plan 2: 51,740; plan 1: 45,840 (+5,900 for Layers I and II, of which 236 B come from the R14 stack split into separate `#[inline(never)]` frames). Build with the stream API linked (`mp3nav_rs_s_stream`): 67,463 (text 53,604, rodata 13,859) | `mp3nav_rs_s` link map | reported |
 | §7 | Bounded work: each call ≤ 2,000,000 + 16 × file length (stream API: + 1,024 per rejected header candidate) | worst 0.33 of its limit (`pristine_mad_layer_III_layer3_3043`, 688,355 instructions, 7,147 B); `-s` 0.43 (same file, 919,265). The free-format `ff_mdb_max_*` files (123,840 B skipped in one call) cost about 6 instr per byte; see the junk row | `malformed/`, `fuzz/`, `cve/` (29 files, the 4 Layer II files now decoded) | pass |
 | L1/L2 | T1/T2 against FFmpeg on the Layer I/II set (SPEC has no Layer I/II speed target) | RMS 0.2903 (`gen/l1_m25_11k_mono_128`), max 0.82 (`l2_m1_44k_stereo_192_loud`); both builds; host gate: no failing CRC and a checked CRC on every protected file, no dropped frame, and a decoded length less than one frame (384 samples per channel for Layer I, 1,152 for Layer II) from FFmpeg's; all 42 files decode exactly the reference length | 42: the 4 Layer II `valid/` fixtures, 29 generated streams (`gen_l12`), 9 libtwolame encodes | pass |
 | L1/L2 speed | Reported | worst file 38.68 M instr/s (`-s`: 48.16), worst frame 42.93 (`-s`: 52.65), both on `tl_44100_2ch_384k_dual` | same 42 | reported |
@@ -135,6 +135,7 @@ are recorded in the plan doc).
 
 Gates run 6 (2026-12-15) re-measured the table above after `huffman::symbol` inlining and the
 high-word multiplies in the synthesis DCT: T3 22.36 -> 21.02, T4 27.04 -> 25.41, T5 31.03 -> 29.37.
+Run 7 (2026-12-15), after plan 5 workstream 8: T3 16.25, T4 19.44, T5 23.23.
 
 ## Stream API (plan 3)
 
