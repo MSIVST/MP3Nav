@@ -69,10 +69,11 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    A refillable accumulator reader would touch every caller (scalefactors,
    CRC, L12) — do it as one change with the §7 work counters re-checked, not
    per-callsite patches (see rejected experiments).
-   **Outcome:** all variants measured (accumulator +5.9%, hoisted window
-   +1.05M, peek8 −0.02% net, sign-bit +0.06%, batched signs +0.97% at 128k).
-   The stateless peek is optimal on this target/compiler; canonical decode
-   would be slower than the LUT walk. Closed unless a new idea appears.
+   **Outcome:** all reader variants measured (accumulator +5.9%, hoisted
+   window +1.05M, peek8 −0.02% net, sign-bit +0.06%, batched signs +0.97%
+   at 128k): the stateless peek is optimal. One win did come from inlining
+   instead: `huffman::symbol` force-inlined (`5563ab5`, −1.32% 128k, −2.85%
+   320k). Canonical decode would still be slower than the LUT walk.
 5. **T7 stack (≤1024 B).** Current peak 1,932 B is set by the i64 IMDCT path
    on damaged data. Further `#[inline(never)]` splits (as in plans 2–3) trade
    calls for stack; measure both T7 and T3 per split. Done: `stereo::process`
