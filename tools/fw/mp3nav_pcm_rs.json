@@ -1,0 +1,122 @@
+{
+ "container/id3v1_cbr128": {
+  "channels": 2,
+  "samples": 88200,
+  "sha256": "4e067c363ff02eb5fd1bff346ca2c757f2a6dd527fe492d511fad77a12cb3547"
+ },
+ "container/id3v23_cbr128": {
+  "channels": 2,
+  "samples": 88200,
+  "sha256": "4e067c363ff02eb5fd1bff346ca2c757f2a6dd527fe492d511fad77a12cb3547"
+ },
+ "container/id3v23x2_t_cbr160_v1": {
+  "channels": 2,
+  "samples": 89856,
+  "sha256": "3c062d439d2d337e0f63b111cbf4ecac99f4d7068e10b8f328f1e261e8ab5d1e"
+ },
+ "container/id3v24_art_footer_vbr2_v1": {
+  "channels": 2,
+  "samples": 88200,
+  "sha256": "2c6bc2a14dc8f4523441047cc0a1ae1ee0ae1c8a327f1a5ec520c18075182b35"
+ },
+ "container/lame_cbr128_stereo": {
+  "channels": 2,
+  "samples": 88200,
+  "sha256": "4e067c363ff02eb5fd1bff346ca2c757f2a6dd527fe492d511fad77a12cb3547"
+ },
+ "container/lame_t_cbr160": {
+  "channels": 2,
+  "samples": 89856,
+  "sha256": "3c062d439d2d337e0f63b111cbf4ecac99f4d7068e10b8f328f1e261e8ab5d1e"
+ },
+ "container/lame_v5_mono_22k": {
+  "channels": 1,
+  "samples": 44100,
+  "sha256": "c0287b9e7b0da7f46d69d9b24fca8c3c8144774926752f30a39ba154eca8f305"
+ },
+ "container/lame_vbr2_joint": {
+  "channels": 2,
+  "samples": 88200,
+  "sha256": "2c6bc2a14dc8f4523441047cc0a1ae1ee0ae1c8a327f1a5ec520c18075182b35"
+ },
+ "valid/l2_m1_192_stereo_sweep": {
+  "channels": 2,
+  "samples": 66816,
+  "sha256": "e2d47665adebd6d85d6c0949112019118a0b6b6ed511a780c9f1a65c27c0a58b"
+ },
+ "valid/l2_m1_384_stereo_clicks": {
+  "channels": 2,
+  "samples": 66816,
+  "sha256": "93ca9bd8186a3e9661492020efcf801eaf32ec80b561282cdb2fbf88379b2e45"
+ },
+ "valid/l2_m1_64_48k_mono_noise": {
+  "channels": 1,
+  "samples": 72576,
+  "sha256": "454d564ee444c56479a74b91631e3e1bbf236b7e06ff98ba5c0dc4328917600e"
+ },
+ "valid/l2_m2_64_22k_stereo_sweep": {
+  "channels": 2,
+  "samples": 33408,
+  "sha256": "fd76e3e22e73a13be82a119e6843a27245ab51d2a57bd1fac2fb3cfaa1f5e69e"
+ },
+ "valid/m1_cbr128_crc_tone": {
+  "channels": 2,
+  "samples": 67968,
+  "sha256": "d67e0791a476f73b32af18bea98c7bbde5b69fdf102370c3bd41b25dfc7e9ee0"
+ },
+ "valid/m1_cbr128_stereo_tone": {
+  "channels": 2,
+  "samples": 67968,
+  "sha256": "5ba8690287eaef5c8df76cf180eef1e235337b3422119f3d63ebb0060865fca6"
+ },
+ "valid/m1_cbr160_stereo_clicks": {
+  "channels": 2,
+  "samples": 67968,
+  "sha256": "270909cbf0fa29d026111915dc4adb3648b2d86cee60226f3178b67bb7a260bd"
+ },
+ "valid/m1_cbr192_joint_sweep": {
+  "channels": 2,
+  "samples": 67968,
+  "sha256": "1be0cae6f442b0694e322e5d4e1baa6460a41ed672623a408c7b35cc00c283cd"
+ },
+ "valid/m1_cbr320_48k_noise": {
+  "channels": 2,
+  "samples": 73728,
+  "sha256": "276e33f791ba5b5d0773c61fb461c623c7356a7a40baf6a8dc7c8cfe5eb472d8"
+ },
+ "valid/m1_cbr32_32k_mono_sweep": {
+  "channels": 1,
+  "samples": 49536,
+  "sha256": "607cffcaa06b185cba3f9faea869830272fc52c78d8685930dcb2d8d95885e99"
+ },
+ "valid/m1_vbr2_joint_noise": {
+  "channels": 2,
+  "samples": 67968,
+  "sha256": "199259e4fd404e193813beb4ac9f37539d693f1a49f35f7ecdc38929c7d59a2b"
+ },
+ "valid/m1_vbr5_mono_clicks": {
+  "channels": 1,
+  "samples": 67968,
+  "sha256": "a0cc33639664be4613c4e61728a5cbe5d1d81ee65736dc17721164d69da0b6d9"
+ },
+ "valid/m25_cbr32_11k_joint_sweep": {
+  "channels": 2,
+  "samples": 17856,
+  "sha256": "fd8c8cf4ed204825ff80634fcdc5efb2c42c976bdace3f264052fdbea423fe52"
+ },
+ "valid/m25_cbr8_8k_mono_noise": {
+  "channels": 1,
+  "samples": 13248,
+  "sha256": "e7dc004ab0ed687c966d6aad941bea248d37f82ad096e1181af4f8df7f6024e4"
+ },
+ "valid/m2_cbr24_16k_joint_clicks": {
+  "channels": 2,
+  "samples": 25344,
+  "sha256": "1b347c9bfb7dec79bf7735afec84340b6c806e6e4210ad38e0e0a398437d8188"
+ },
+ "valid/m2_cbr64_22k_mono_sweep": {
+  "channels": 1,
+  "samples": 34560,
+  "sha256": "9f776fb9df0fe3f9af67b6f6f575d5cb6d5e940c77e8a7d111c8e0d5faf4bb3b"
+ }
+}

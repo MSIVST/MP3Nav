@@ -1,14 +1,47 @@
-# MP3Nav-RS Plan 6: Firmware Integration Research
+# MP3Nav-RS Plan 6: Firmware Integration
 
-**Goal (SPEC §9 row 6):** a v46 Rockbox build with MP3Nav-RS in place of MP3Nav,
-tested on the unit (hardware listening test).
+**Goal (SPEC §9 row 6):** MP3Nav-RS as the MP3 decoder in the Garmin firmware
+(the user's ARM1176 device project at `C:\.Claude_Garmin`), tested on the unit.
 
-**Status:** research only. No Rockbox tree or hardware exists in the working
-environment; this doc maps the integration surface from upstream Rockbox master
-(`82dc3f8`, cloned blobless-shallow for this research) so the build can proceed
-immediately once a tree + unit are available. Clean-room note: only caller-side
-glue and build files were read (`mpa.c`, `libmad.make`, codec makefiles); no
-libMAD decoder sources were consulted (SPEC §2).
+**Status 2026-12-15:** the firmware blob builds and passes the Garmin on-stack
+emulation test (below). Remaining: the on-unit listening/loading test with the
+actual device. The Rockbox mapping that follows was superseded by the Garmin
+harness discovery — the blob integrates through MP3Nav's own stream API
+(`mp3nav_open/read/seek` + run-on-stack variants), which MP3Nav-RS mirrors
+ABI-for-ABI (`crates/mp3nav-ffi/include/mp3nav_rs.h` vs the C `mp3nav.h`:
+identical callback struct, enums, signatures).
+
+## Blob build and emulation test (done, `tools/fw/`)
+
+- `tools/fw/build_blob.py`: compiles the Garmin harness
+  (`scripts/mp3nav_fw/harness.c`, Thumb, `-Os`, soft-float,
+  `-mno-unaligned-access`) against MP3Nav-RS headers (copied to the C names)
+  and links `libmp3nav_ffi.a` (release-size) with `harness.ld` at
+  0x60000000: image 66,324 B (text ~51,864 + rodata ~13,106 in the stream
+  build), `harness_main` entry, bss ~4.6 KiB.
+- `tools/fw/run_onstack_rs.py`: adapted from the Garmin `run_onstack.py`
+  (Fuji v4.10 firmware under Unicorn, run-on-stack routine at 0x00485F98).
+  Records MP3Nav-RS PCM baselines (`tools/fw/mp3nav_pcm_rs.json`, 18 fixtures)
+  and verifies: direct == recorded, run-on-stack == direct, seek consistency
+  (direct == on-stack PCM after seek), stack guards/limit restored, and
+  (with `MP3NAV_CHECK_ALIGNMENT=1`) zero unaligned accesses.
+- **Result 2026-12-15: ONSTACK TEST OK** on all 18 fixtures; peak private
+  stack 1,884 B of 16 KiB, task stack 152 B of 2 KiB in on-stack mode;
+  direct-mode stack 1,844 B of 64 KiB. PCM differs from the C MP3Nav
+  baselines in last-bit rounding only (different synthesis rounding; our
+  precision gate vs FFmpeg is the accuracy reference, worst RMS 0.2896).
+
+Remaining for Plan 6 exit: load the blob into the Garmin firmware build for
+the unit and run the listening/loading test on hardware (needs the device;
+the emulation path above is the pre-flight check).
+
+## Rockbox mapping (superseded research)
+
+The sections below were written before the Garmin harness was identified;
+they remain accurate for upstream Rockbox master but are not the integration
+path. Clean-room note: only caller-side glue and build files were read
+(`mpa.c`, `libmad.make`, codec makefiles); no libMAD decoder sources were
+consulted (SPEC §2).
 
 ## Current Rockbox structure (upstream master)
 
