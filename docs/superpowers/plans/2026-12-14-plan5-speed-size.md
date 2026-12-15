@@ -19,6 +19,10 @@ else tried measured neutral-or-worse (see Rejected experiments); the
 remaining gaps need algorithmic redesigns (workstreams 1–2) or the T8
 bundle decision (workstream 6).
 
+**Status 2026-12-15** (gates run 6 PASS): T3 21.02, T4 25.41, T5 29.37 M/s; T7 1,816/1,788 B; T8
+50,856 B (frame) / 66,387 B (stream). Added: `huffman::symbol` inlining, high-word multiplies in the
+synthesis DCT (workstream 7).
+
 ## Measured baseline (2026-12-14, O3, `music_128k_stereo.mp3`)
 
 Block-hook PC histogram by symbol (`target/arm/profile.py`, scratch tooling;
@@ -95,7 +99,25 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    hot-copy speed risk). Decide as one bundle against the T3 margin when
    T8 becomes binding; opt-level "z" is unavailable (panic link).
 
+7. **High-word multiplies (ARMv6 `smmul`/`smmla`).** Until 2026-12-15 no build contained one: every
+   rotation output cost `smull`, `smlal`, `adds`, `adc`, `lsr`, `orr`. LLVM selects them from safe
+   Rust for `((a as i64 * b as i64) >> 32) as i32`, with a following add folded in (`smmla`) and a
+   doubled saturating add as `qdadd`. It does not select the rounding forms (`smmulr`, `smmlar`) for
+   `+ (1 << 31)`.
+   - **Synthesis DCT: done** (`synth.rs` `mulh`): 218,920,075 -> 210,371,515 at 128k (-3.9%),
+     262,819,482 -> 254,270,922 at 320k (-3.3%), text -1,316 B O3 / -348 B `-s`. Synthesis error RMS
+     0.0037 -> 0.0112 LSB (bound 0.02); worst file 0.2896 -> 0.2898 LSB.
+   - **Hybrid i32 lane: open, needs a decision.** With `rot`, `sqrt3_2` and `win` on `mulh` as well:
+     about -10% (196.8M and 238.5M) and T1/T2 still pass (0.2900), but the worst hybrid error is
+     19.6 Q26 units with a +1 bias correction, against SPEC 5's 16 (6.6 today). Either raise the
+     bound (16 units are 0.008 LSB) or find a rounding that fits it.
+
 ## Rejected experiments (measured, do not retry)
+
+- Rounded high-word products (`(a b + 2^31) >> 32`, then doubled) in the DCT and IMDCT: +2.4% at
+  128k. LLVM emits `umull` and sign fix-ups, no `smmulr`.
+- 32-bit accumulators in the window sums (taps in Q27, `smmla`): slower (+0.8%) and over the
+  synthesis bound (RMS 0.072 LSB).
 
 - Stereo `mul` power-of-two fast path: +445k instr (checks cost more on the MS
   path than intensity savings repay).

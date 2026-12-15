@@ -22,21 +22,21 @@ in progress, Plan 6 firmware blob — see below).
   (943 frame + 1,235 stream minimized files). WSL fuzz clone:
   `~/mp3nav-rs-fuzz` (corpus, artifacts, logs; target/ was mostly cleaned).
 
-## Verified state (HEAD = gates-run-5 code state `f406e33`+`67d081d`)
+## Verified state (gates run 6, 2026-12-15: Huffman inlining and synthesis high-word multiplies in)
 
-- **ARM GATES PASS** (run 5, `target/arm/gates_run5.log`): T3 22.36, T4 27.04,
-  T5 31.03 M instr/s (interim gates 23.8/28.2/33.8; final targets
-  11.9/14.1/16.9 = Helix). T7 stack peaks 1,808 B (O3) / 1,796 B (`-s`) vs
-  interim 2,048 / final 1,024. T8 reported: frame 51,116 B, stream 66,647 B
+- **ARM GATES PASS** (run 6, `target/arm/gates_run6.log`): T3 21.02, T4 25.41,
+  T5 29.37 M instr/s (interim gates 23.8/28.2/33.8; final targets
+  11.9/14.1/16.9 = Helix). T7 stack peaks 1,816 B (O3) / 1,788 B (`-s`) vs
+  interim 2,048 / final 1,024. T8 reported: frame 50,856 B, stream 66,387 B
   vs final 40,960. T6 state 22,440 B ≤ 24,576. T1/T2 precision: worst RMS
-  0.2896 LSB, max 1 — at the Annex A floor (minimp3-class).
+  0.2898 LSB, max 1 — at the Annex A floor (minimp3-class).
 - Host gates: `cargo test --locked --workspace`, `tools/precision.py`,
   `tools/stream_checks.py`, `tools/work_checks.py` all PASS.
 - 24 h fuzz campaign clean (frame 35.08M execs, stream 4.42M, 0 crashes);
   ARM replay PASS on final corpus. Panic-free ARM link is proven by
   `tools/arm/build_arm.py` on every build (undefined
   `mp3nav_rs_panic_is_reachable` = fail).
-- Precision: worst RMS 0.2896 LSB vs FFmpeg float (16-bit rounding floor is
+- Precision: worst RMS 0.2898 LSB vs FFmpeg float (16-bit rounding floor is
   0.289). The C MP3Nav had a 1–3 LSB synthesis error (Rockbox `costab12`
   typo + 14-bit ARMv5E window); ours does not — see bench README.
 
@@ -83,10 +83,12 @@ opt-level "z" (breaks panic link).
 2. Judge optimizations by **total** profile instructions, never by the
    edited function's share — inlining reshuffle routinely absorbs local
    gains (peek8, sign-bit, truncation map all looked good locally).
-3. `tools/arm/profile.py` (scratch, in `target/arm/`, git-ignored) has a
+3. `target/arm/profile.py` (scratch, git-ignored) has a
    symbol-attribution artifact: blocks in gaps get attributed to preceding
-   compiler-builtins symbols (`u64_div_rem`/`__divmoddi4` phantoms at both
-   opt levels). Trust totals, not those rows.
+   compiler-builtins symbols (`u64_div_rem`/`__divmoddi4` at both opt
+   levels). Those rows are real work under the wrong name: `nm -S` gives
+   `__aeabi_memclr*`/`__aeabi_memcpy*` no size, so the profiler skips them
+   (found 2026-12-15). In the `-s` build zeroing arrays is about 8%.
 4. At opt-level `s`, computed-index bounds checks survive that O3 elides
    (the panic-link proof catches them). `get`/`get_mut` forms are the safe
    idiom; direct indexing by computed expressions (`y[2*m]`, tuple-array
@@ -98,8 +100,12 @@ opt-level "z" (breaks panic link).
 
 ## Remaining work
 
-1. **Plan 6 on-unit test** (needs hardware): load `tools/fw/harness.bin`
-   into the Garmin firmware build; listening/loading test vs C MP3Nav.
+1. **Plan 6 on-unit test** (needs hardware). `tools/fw/harness.bin` is a
+   stream-API test harness and cannot go into the firmware: the unit's glue
+   (`C:\.Claude_Garmin\scripts\mp3_v45b\mp3_glue.c`) calls the frame API
+   from the slot 0x013ACA60..0x013BFF00 (79,008 B). The blob for that is
+   built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with the
+   `release-fw` profile (opt-level 2; O3 does not fit).
 2. **Plan 5 final gates** (research-grade, in expected-value order):
    fast-polyphase window identity (512 mults/slot is the exact FIR cost;
    exact factoring exhausted), lower-multiply DCT-II/DCT-IV factorizations
@@ -108,9 +114,11 @@ opt-level "z" (breaks panic link).
    `long_subband<i64>` (648 B) frame cuts for T7, T8 bundle (~2.5 KB:
    LUT 13-bit packing −1,006 B/~+3% Huffman, memcpy elimination ~536 B —
    individually poor rates, decide once against the T3 margin).
-3. Carry-forward: HA `low_freq_20hz_31hz` outlier (RMS 150 LSB vs host
-   reference; documented, accepted), pre-existing `cargo fmt` is now clean
-   (pinned 1.100.1), core-lib clippy clean.
+3. **Hybrid high-word multiplies** (plan 5 workstream 7): about another 6%,
+   blocked on SPEC 5's hybrid bound (19.6 Q26 units against 16). Needs the
+   user's decision or a better rounding.
+4. The HA `low_freq_20hz_31hz` outlier is closed: a lag artifact of
+   `compare()`, RMS 0.289 at the true lag (2026-12-15).
 
 ## Environment and commands
 
