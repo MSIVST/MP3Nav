@@ -129,6 +129,10 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
+- Truncating DCT input map (drop the round-to-nearest add): `dct32` itself
+  −855k instr and precision-identical (gate worst RMS unchanged 0.2896,
+  synth §5 bound passes), but inlining reshuffle elsewhere +1.9M — net
+  +0.47%. Reverted. (Same reshuffle tax as peek8/sign-bit.)
 - Flushed-silence slot skip (zero-run ≥16 → emit zeros, skip DCT+window):
   measured **0** flushable slots in both gate music files (82% only in the
   clicks fixture, which is not speed-gated). Not implemented.
