@@ -124,6 +124,9 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Outlining `requantize` out of `decode_channels`: O3 stack +128 B
   (1,808 → 1,936) and +1.15% instructions — the inlining that the
   index-based loop enabled is load-bearing for both. Reverted.
+- Flushed-silence slot skip (zero-run ≥16 → emit zeros, skip DCT+window):
+  measured **0** flushable slots in both gate music files (82% only in the
+  clicks fixture, which is not speed-gated). Not implemented.
 - `alias()` all-zero-boundary skip: +90k/+27k instr on 128k/320k profiles
   (no all-zero boundaries below `nz` in practice; check overhead only).
   Reverted.
