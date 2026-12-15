@@ -108,7 +108,12 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   compiler inlines optimally at O3. Chunking only the reservoir appends
   measured +248 B text with `memcpy` still linked (other callers remain).
   Deferred to the T8 bundle decision, where the O3 speed cost of chunking
-  hot copies can be weighed against the ~536 B total saving.
+  hot copies can be weighed against the ~536 B total saving. Site-level
+  map (2026-12-15): generic-`memcpy` sites sit in inlined reservoir
+  appends (frame_l3) and inlined bodies in decode_channels; the rest are
+  `memcpy4`/`memcpy8` struct copies (44 B wrappers). Full elimination
+  means chunking hot inlined copies for ~450 B net — not pursued unless
+  T8 becomes the binding interim constraint (it is reported-only).
 - Reservoir `copy_within` → checked byte loop (drops the 968 B
   `compiler_builtins` memmove from the size build): +840k instr (+0.37%,
   ~4–6 instr/byte over the ≤511 B/frame shift). Same poor rate as EXP43
