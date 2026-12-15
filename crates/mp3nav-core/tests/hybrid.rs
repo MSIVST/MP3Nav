@@ -99,12 +99,12 @@ impl Rng {
 }
 
 /// A random spectrum: lines from a random decoded end on are 0, and each 18-line block below it
-/// takes its own magnitude: zero, |x| < 2^16, 2^24, 2^27 or 2^29, the full i32 range, or the
-/// extremes. With `loud` false only the classes below 2^27 (|x| < 2.0) are used.
+/// takes its own magnitude: zero, |x| < 2^16, 2^24, 2^26, 2^27 or 2^29, the full i32 range, or
+/// the extremes. With `loud` false only the classes below 2^27 (|x| < 2.0) are used.
 fn spectrum(rng: &mut Rng, loud: bool) -> [i32; 576] {
     let mut xr = [0; 576];
     let end = rng.below(577) as usize;
-    let classes = if loud { 7 } else { 4 };
+    let classes = if loud { 8 } else { 5 };
     for chunk in xr[..end].chunks_mut(18) {
         let class = rng.below(classes);
         for v in chunk.iter_mut() {
@@ -112,9 +112,10 @@ fn spectrum(rng: &mut Rng, loud: bool) -> [i32; 576] {
                 0 => 0,
                 1 => rng.signed(1 << 16),
                 2 => rng.signed(1 << 24),
-                3 => rng.signed(1 << 27),
-                4 => rng.signed(1 << 29),
-                5 => rng.next() as i32,
+                3 => rng.signed(1 << 26),
+                4 => rng.signed(1 << 27),
+                5 => rng.signed(1 << 29),
+                6 => rng.next() as i32,
                 _ => [i32::MIN, i32::MAX, -i32::MAX, 0][rng.below(4) as usize],
             };
         }
@@ -629,10 +630,10 @@ fn extremes_saturate_not_wrap() {
     }
     // Spectra that drive one IMDCT output to its largest value: every coefficient at magnitude
     // `mag` with the sign of its cosine. Magnitudes just below the decoder's fast-path limit
-    // (|x| < 2^27, PROVENANCE.md), at it, below 2^28 (where an i32 path would overflow), above
+    // (|x| < 2^26, PROVENANCE.md), at it, below 2^27 (where an i32 path would overflow), above
     // and at full scale.
     for h in [std_rate(), h8] {
-        for mag in [(1 << 27) - 3, 1 << 27, (1 << 28) - 3, 1 << 29, i32::MAX] {
+        for mag in [(1 << 26) - 3, 1 << 26, (1 << 27) - 3, 1 << 29, i32::MAX] {
             // Long: subband 1 alone. With silent neighbours alias reduction only scales the lines
             // it touches by cs, so those are given mag / cs.
             for i in 0..36 {

@@ -1,7 +1,7 @@
 //! Layer III Huffman decoding (ISO/IEC 11172-3 2.4.1.7, 2.4.2.7, Annex B; SPEC 4.2 and 7).
 mod common;
 use common::*;
-use mp3nav_core::bits::BitReader;
+use mp3nav_core::bits::{BitReader, WordReader, load_words};
 use mp3nav_core::header::*;
 use mp3nav_core::l3::huffman::decode;
 use mp3nav_core::l3::sideinfo::GranuleChannel;
@@ -43,6 +43,13 @@ impl Rng {
         }
         if self.below(2) == 0 { -v } else { v }
     }
+}
+
+/// `bytes` as the decoder's Huffman reader takes them.
+fn words(bytes: &[u8]) -> Vec<i32> {
+    let mut w = vec![-1; bytes.len() / 4 + 2];
+    load_words(bytes, &mut w);
+    w
 }
 
 /// Bits placed before the spectral data, so decoding starts unaligned.
@@ -330,7 +337,8 @@ fn count1_b_is_inverted_4bit() {
         ..Default::default()
     };
     let mut is = [0x5A5A_5A5A; 576];
-    let mut br = BitReader::new(w.bytes());
+    let words = words(w.bytes());
+    let mut br = WordReader::at(&words, 0);
     let n = decode(&mut br, bits, &gc, &hdr(3, 0), &mut is);
     assert_eq!((n, br.pos()), (64, bits));
     check_lines("count1 B", &is, &want);
@@ -341,7 +349,8 @@ fn roundtrip_all_tables() {
     let mut cases = 0;
     each_case(|label, h, gc, e| {
         let mut is = [0x5A5A_5A5A; 576];
-        let mut br = BitReader::at(e.w.bytes(), LEAD);
+        let words = words(e.w.bytes());
+        let mut br = WordReader::at(&words, LEAD);
         let n = decode(&mut br, e.end, gc, h, &mut is);
         assert_eq!(br.pos(), e.end, "{label}: bit position");
         assert_eq!(n, e.line.min(576), "{label}: returned line");
@@ -365,7 +374,8 @@ fn huffman_stops_at_end_bit() {
         let mut want = e.want;
         want.iter_mut().skip(cut).for_each(|v| *v = 0);
         let mut is = [0x5A5A_5A5A; 576];
-        let mut br = BitReader::at(e.w.bytes(), LEAD);
+        let words = words(e.w.bytes());
+        let mut br = WordReader::at(&words, LEAD);
         let n = decode(&mut br, end, gc, h, &mut is);
         assert!(
             br.pos() <= end,
@@ -405,7 +415,8 @@ fn regions_past_576_clamped() {
             };
             let e = encode(&mut rng, &gc, [162, 576]);
             let mut is = [0x5A5A_5A5A; 576];
-            let mut br = BitReader::at(e.w.bytes(), LEAD);
+            let words = words(e.w.bytes());
+            let mut br = WordReader::at(&words, LEAD);
             let n = decode(&mut br, e.end, &gc, &h, &mut is);
             assert_eq!((n, br.pos()), (576, e.end), "tables {ts:?}");
             check_lines(&format!("tables {ts:?}"), &is, &e.want);
@@ -428,7 +439,8 @@ fn regions_past_576_clamped() {
         };
         let end = rng.below(data.len() as u32 * 8 + 1) as usize;
         let mut is = [0x5A5A_5A5A; 576];
-        let mut br = BitReader::new(&data);
+        let words = words(&data);
+        let mut br = WordReader::at(&words, 0);
         let n = decode(&mut br, end, &gc, &h, &mut is);
         assert!(
             n <= 576 && br.pos() <= end,
@@ -444,4 +456,26 @@ fn regions_past_576_clamped() {
             "case {k}: value above 15 + 2^13 - 1"
         );
     }
+}
+
+/// The word reader reads what the byte reader does, at every offset and width, for data of every
+/// length mod 4, up to and past its end.
+#[test]
+fn word_reader_matches_bit_reader() {
+    let mut rng = Rng(0x00C0_FFEE);
+    for len in 0..13usize {
+        let data: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        let words = words(&data);
+        for bit in 0..8 * len + 70 {
+            for n in 1..=32 {
+                let (mut w, mut b) = (WordReader::at(&words, bit), BitReader::at(&data, bit));
+                assert_eq!(w.read(n), b.read(n), "{len} bytes, bit {bit}, {n} bits");
+                assert_eq!(w.pos(), b.pos());
+            }
+        }
+    }
+    // Bytes past a full buffer are dropped.
+    let mut short = [0; 1];
+    load_words(&[1, 2, 3, 4, 5, 6, 7, 8], &mut short);
+    assert_eq!(short, [0x0102_0304]);
 }

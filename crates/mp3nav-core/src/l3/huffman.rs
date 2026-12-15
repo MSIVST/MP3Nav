@@ -1,6 +1,6 @@
 //! Layer III Huffman decoding of the spectral values (ISO/IEC 11172-3 2.4.1.7, 2.4.2.7, Annex B;
 //! SPEC 4.2 and 7).
-use crate::bits::BitReader;
+use crate::bits::WordReader;
 use crate::header::Header;
 use crate::l3::sideinfo::GranuleChannel;
 use crate::tables::huffman::{LUT, LUT_LEVELS, LUT_ROOT, linbits};
@@ -16,7 +16,7 @@ const LEAF: u16 = 0x8000;
 /// does count1 decoding at line 576 or `end`. Count1 values past line 575 are dropped. Lines not
 /// decoded are 0. Returns the line after the last decoded one (<= 576).
 pub fn decode(
-    br: &mut BitReader,
+    br: &mut WordReader,
     end: usize,
     gc: &GranuleChannel,
     h: &Header,
@@ -79,7 +79,7 @@ fn lut_root(t: u8) -> (u16, u8) {
 
 /// One codeword: the leaf value (x << 4 | y, or vwxy for count1).
 #[inline(always)]
-fn symbol(r: &mut BitReader, (base, first): (u16, u8)) -> u8 {
+fn symbol(r: &mut WordReader, (base, first): (u16, u8)) -> u8 {
     let base = base as usize;
     let mut bits = first as u32;
     let mut at = base;
@@ -99,7 +99,7 @@ fn symbol(r: &mut BitReader, (base, first): (u16, u8)) -> u8 {
 }
 
 /// One big_values pair: codeword, then for x and then y the linbits (if 15) and sign (if not 0).
-fn pair(r: &mut BitReader, root: (u16, u8), linbits: u32) -> (i32, i32) {
+fn pair(r: &mut WordReader, root: (u16, u8), linbits: u32) -> (i32, i32) {
     if root.1 == 0 {
         return (0, 0);
     }
@@ -109,7 +109,7 @@ fn pair(r: &mut BitReader, root: (u16, u8), linbits: u32) -> (i32, i32) {
     (x, y)
 }
 
-fn value(r: &mut BitReader, mut v: u32, linbits: u32) -> i32 {
+fn value(r: &mut WordReader, mut v: u32, linbits: u32) -> i32 {
     if v == 15 && linbits != 0 {
         v += r.read(linbits);
     }
@@ -121,7 +121,7 @@ fn value(r: &mut BitReader, mut v: u32, linbits: u32) -> i32 {
 }
 
 /// One count1 quad: codeword, then a sign bit for each non-zero value of v, w, x, y.
-fn quad(r: &mut BitReader, root: (u16, u8)) -> [i32; 4] {
+fn quad(r: &mut WordReader, root: (u16, u8)) -> [i32; 4] {
     let vwxy = symbol(r, root);
     let mut q = [0; 4];
     for (k, out) in q.iter_mut().enumerate() {

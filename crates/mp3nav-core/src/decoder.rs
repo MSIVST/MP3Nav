@@ -21,7 +21,7 @@
 //! break a SPEC 7 rule (`l12::frame::Invalid`), before any filter state changes; a decoded one
 //! clears the Layer III overlap, so a Layer III frame after it starts the hybrid filter bank from
 //! silence.
-use crate::bits::BitReader;
+use crate::bits::{BitReader, WordReader, load_words};
 use crate::header::{self, Header, Layer, Mode, Version};
 use crate::l3::reservoir::Reservoir;
 use crate::l3::scalefactors::{self, Scalefactors};
@@ -71,7 +71,8 @@ pub struct Decode {
 #[repr(C)]
 pub struct Decoder {
     reservoir: Reservoir,
-    /// Requantised lines of each channel of the current granule (Q26).
+    /// Requantised lines of each channel of the current granule (Q26). Until channel 1 is
+    /// requantised, `xr[1]` holds the granule's main data as words (`decode_channels`).
     xr: [[i32; 576]; 2],
     /// Hybrid filter bank overlap of each channel.
     overlap: [[[i32; 18]; 32]; 2],
@@ -229,15 +230,21 @@ impl Decoder {
         start: &mut usize,
     ) -> [usize; 2] {
         let mut end = [0; 2];
+        // The granule's main data as words, for the Huffman decoder. They use channel 1's line
+        // buffer, which is written only after the last Huffman read: at most 2 x 4,095 bits
+        // from bit offset 7, 1,025 bytes of its 2,304.
+        let first = *start / 8;
+        let bits = gcs.iter().take(nch).map(|gc| gc.part2_3_length as usize);
+        let last = (*start + bits.sum::<usize>()).div_ceil(8);
+        load_words(data.get(first..last).unwrap_or(&[]), &mut xr[1]);
         // Index-based (plan 5), not a 5-way zip chain: the nested iterator state sat in
         // this frame (392 B at O3), on the stack setter chain for scalefactors-heavy
         // files. `get` keeps it panic-free at every optimisation level.
         for ch in 0..nch {
-            let (Some(gc), Some(scfsi), Some(sf_ch), Some(xr_ch), Some(end_ch)) = (
+            let (Some(gc), Some(scfsi), Some(sf_ch), Some(end_ch)) = (
                 gcs.get(ch),
                 si.scfsi.get(ch),
                 sf.get_mut(ch),
-                xr.get_mut(ch),
                 end.get_mut(ch),
             ) else {
                 break;
@@ -251,8 +258,11 @@ impl Decoder {
                 }
             });
             *sf_ch = s;
-            *end_ch = huffman::decode(&mut BitReader::at(data, at), stop, gc, h, work);
-            requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
+            let mut br = WordReader::at(&xr[1], at - 8 * first);
+            *end_ch = huffman::decode(&mut br, stop - 8 * first, gc, h, work);
+            if let Some(xr_ch) = xr.get_mut(ch) {
+                requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
+            }
             *start = stop;
         }
         end
@@ -363,6 +373,7 @@ impl Decoder {
     /// Not inlined, so that its frame stays out of the Layer III path's (SPEC T7; see
     /// `Synth::slot`).
     #[inline(never)]
+    #[cfg_attr(target_arch = "arm", optimize(size))]
     fn frame_l12(
         &mut self,
         frame: &[u8],

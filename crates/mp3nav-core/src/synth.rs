@@ -33,6 +33,7 @@
 //! saturating at i32; |X| reaches 128 (the Q24 limit) only when the slot's |S| sum to 128.
 use core::ops::{Add, Neg, Sub};
 
+use crate::fixed::mulh;
 use crate::tables::window::{D, POST2, POST4, POST8, POST16, PRE4, PRE8, PRE16, SQRT1_2};
 
 /// Synthesis state of one channel: X_0..X_31 (Q24) of the last 16 slots, each written to rows r
@@ -109,25 +110,20 @@ impl Synth {
         let (new, copy) = self.x.split_at_mut(16);
         dct32(s, &mut new[pos]);
         copy_row(&mut copy[pos], &new[pos]);
-        // Pairs of slots (2m old, 2m + 1 old), with the taps of pair m in W[j][m]. The sums are
-        // exact (no overflow in i64), so the order of the products does not matter.
+        // Pairs of slots (2m old, 2m + 1 old), with the taps of pair m in W[j][_][m]. The sums
+        // are exact (no overflow in i64), so the order of the products does not matter.
         let (ages, _) = self.x[pos..pos + 16].as_chunks::<2>();
-        let (mut out0, mut out16) = (0i64, 0i64);
-        for ([e, o], w) in ages.iter().zip(&W[0]) {
-            out0 += e[16] as i64 * w[0] as i64 + o[16] as i64 * w[1] as i64;
-            out16 += o[0] as i64 * w[2] as i64;
+        let mut out16 = 0i64;
+        for ([_, o], w) in ages.iter().zip(&W[0][1]) {
+            out16 += o[0] as i64 * w[1] as i64;
         }
-        emit(0, out0);
+        emit(0, window_sum(ages, 0, &W[0][0]));
         emit(16, out16);
+        // Iterating over `W` instead costs 8% more instructions in `slot` on ARM1176.
+        #[allow(clippy::needless_range_loop)]
         for j in 1..16 {
-            let (mut lo, mut hi) = (0i64, 0i64);
-            for ([e, o], w) in ages.iter().zip(&W[j]) {
-                let (a, b) = (e[16 + j] as i64, o[16 - j] as i64);
-                lo += a * w[0] as i64 + b * w[1] as i64;
-                hi += a * w[2] as i64 + b * w[3] as i64;
-            }
-            emit(j, lo);
-            emit(32 - j, hi);
+            emit(j, window_sum(ages, j, &W[j][0]));
+            emit(32 - j, window_sum(ages, j, &W[j][1]));
         }
     }
 }
@@ -138,22 +134,36 @@ impl Default for Synth {
     }
 }
 
-/// The window taps of D in the order `slot_unrounded` reads them, signs folded in (module
-/// docs): for pair m, W[j][m] = [D_(64m+j), -D_(64m+32+j), -D_(64m+32-j), -D_(64m+64-j)] for
-/// 0 < j < 16, so that out_j sums a_m W[j][m][0] + b_m W[j][m][1] and out_(32-j) sums
-/// a_m W[j][m][2] + b_m W[j][m][3]; W[0][m] = [D_64m, -D_(64m+32), -D_(64m+48), 0] for out_0
-/// and out_16. Each a_m and b_m then feeds both of its outputs at once.
-static W: [[[i32; 4]; 8]; 16] = window_taps(&D);
+/// sum_m a_m w[m][0] + b_m w[m][1] (module docs). One sum at a time: with both of a pair's sums
+/// in one loop, the compiler spilled the 16 history values they share. `ages` always holds 8
+/// pairs; `take` tells the compiler so (both measured: 13% of `slot` on ARM1176).
+#[inline(always)]
+fn window_sum(ages: &[[[i32; 32]; 2]], j: usize, w: &[[i32; 2]; 8]) -> i64 {
+    let j = j & 15; // j < 16 always: no bounds check, no panic path
+    let mut sum = 0;
+    for ([e, o], w) in ages.iter().take(8).zip(w) {
+        sum += e[16 + j] as i64 * w[0] as i64 + o[16 - j] as i64 * w[1] as i64;
+    }
+    sum
+}
 
-const fn window_taps(d: &[i32; 512]) -> [[[i32; 4]; 8]; 16] {
-    let mut w = [[[0; 4]; 8]; 16];
+/// The window taps of D in the order `slot_unrounded` reads them, signs folded in (module
+/// docs): for pair m, W[j][0][m] = [D_(64m+j), -D_(64m+32+j)] for out_j, j < 16, and
+/// W[j][1][m] = [-D_(64m+32-j), -D_(64m+64-j)] for out_(32-j), 0 < j < 16;
+/// W[0][1][m] = [0, -D_(64m+48)] for out_16.
+static W: [[[[i32; 2]; 8]; 2]; 16] = window_taps(&D);
+
+const fn window_taps(d: &[i32; 512]) -> [[[[i32; 2]; 8]; 2]; 16] {
+    let mut w = [[[[0; 2]; 8]; 2]; 16];
     let mut m = 0;
     while m < 8 {
         let r = 64 * m;
-        w[0][m] = [d[r], -d[r + 32], -d[r + 48], 0];
+        w[0][0][m] = [d[r], -d[r + 32]];
+        w[0][1][m] = [0, -d[r + 48]];
         let mut j = 1;
         while j < 16 {
-            w[j][m] = [d[r + j], -d[r + 32 + j], -d[r + 32 - j], -d[r + 64 - j]];
+            w[j][0][m] = [d[r + j], -d[r + 32 + j]];
+            w[j][1][m] = [-d[r + 32 - j], -d[r + 64 - j]];
             j += 1;
         }
         m += 1;
@@ -181,11 +191,13 @@ fn to_pcm(acc: i64) -> i16 {
 
 /// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
 fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
-    // The OR of the magnitudes has the top bit of the largest.
-    let m = s.iter().fold(0, |m, v| m | v.unsigned_abs());
+    // v ^ (v >> 31) is v, or -v - 1 for v < 0. The OR has the top bit of the largest: it is below
+    // 2^n exactly when every v lies in -2^n..2^n.
+    let m = s.iter().fold(0, |m, &v| m | (v ^ (v >> 31)) as u32);
     if m == 0 {
-        // An all-zero slot's DCT is zero (plan 5): skip the graph; the window sums over the
-        // older history in `slot_unrounded` are unaffected.
+        // Every v is 0 or -1, which rounds to 0 in Q24. An all-zero slot's DCT is zero (plan 5):
+        // skip the graph; the window sums over the older history in `slot_unrounded` are
+        // unaffected.
         *x = [0; 32];
         return;
     }
@@ -227,14 +239,6 @@ impl Lane for i32 {
     fn mul_sqrt1_2(self) -> i32 {
         2 * mulh(self, SQRT1_2)
     }
-}
-
-/// floor(a b / 2^32). ARMv6 does this in one instruction (`smmul`, or `smmla` with the sum
-/// after it), against about six for a rounded 64-bit product; LLVM does not select the rounding
-/// forms (`smmulr`) for `+ (1 << 31)`. A Q31 product is twice this, at most 2 units low.
-#[inline(always)]
-fn mulh(a: i32, b: i32) -> i32 {
-    ((a as i64 * b as i64) >> 32) as i32
 }
 
 /// A complex value (re, im).

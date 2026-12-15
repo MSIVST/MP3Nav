@@ -20,13 +20,15 @@
 //!   normal one), the first 18 values added to `overlap`, the last 18 kept there.
 //! - **Frequency inversion:** odd time slots of odd subbands are negated.
 //!
-//! Precision: a subband whose IMDCT inputs all have |x| < 2^27 runs in i32 (Q26 values, Q31
-//! constants, rounded 64-bit products). No intermediate can overflow: each is a linear form of
-//! the inputs with an L1 norm of at most 11.76 (IMDCT-36) or 3.92 (IMDCT-12), and
-//! 11.76 x 2^27 < 2^31. Any other subband runs in i64 (Q34 values, Q62 constants, i128
+//! Precision: a subband whose IMDCT inputs all have |x| < 2^26 runs in i32 (Q27 values, Q31
+//! constants, `mulh` products). The bit below Q26 halves what those truncated products add to
+//! the error, and the window's product takes it off again without a shift. No intermediate can
+//! overflow: each is a linear form of the inputs with an L1 norm of at most 11.76 (IMDCT-36) or
+//! 3.92 (IMDCT-12), and 11.76 x 2^27 < 2^31. Any other subband runs in i64 (Q34 values, Q62 constants, i128
 //! products). Every stored value saturates (alias-reduced lines, outputs, overlap).
 use core::ops::{Add, Neg, Sub};
 
+use crate::fixed::mulh;
 use crate::header::Header;
 use crate::l3::sideinfo::GranuleChannel;
 use crate::tables::imdct::{
@@ -35,14 +37,14 @@ use crate::tables::imdct::{
 };
 use crate::tables::sfb;
 
-/// A subband whose IMDCT inputs all lie below this magnitude (2.0) takes the i32 path.
-const FAST_LIMIT: u32 = 1 << 27;
+/// A subband whose IMDCT inputs all lie below this magnitude (1.0) takes the i32 path.
+const FAST_LIMIT: u32 = 1 << 26;
 
 /// Fraction bits the i64 path adds to Q26.
 const WIDE_FRAC: u32 = 8;
 
-/// Arithmetic of one IMDCT path. `i32`: Q26 values, Q31 constants, i64 products. `i64`: Q34
-/// values, Q62 constants, i128 products. Products are rounded to nearest, halves up.
+/// Arithmetic of one IMDCT path. `i32`: Q27 values, Q31 constants, products by `mulh`. `i64`: Q34
+/// values, Q62 constants, i128 products rounded to nearest, halves up.
 /// Every `r`, `w` and `i` passed lies inside its table. The implementations clamp them anyway:
 /// that changes nothing, but lets the compiler prove the indexing in range where they are not
 /// inlined (no panic path at any optimisation level, SPEC 3).
@@ -68,18 +70,24 @@ trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> 
     fn narrow(v: i64) -> i32;
 }
 
-/// Every Q31 window value is at most 1.0, so an i32 times one, rounded, lies between the i32
-/// and 0: the i32 lane's `win` products are exact i32s.
-const _: () = {
+/// `WIN31` as i32, the i32 lane's window: 1.0 (2^31) becomes 1 - 2^-31.
+static WIN31_I32: [[i32; 36]; 4] = {
+    let mut t = [[0; 36]; 4];
     let mut w = 0;
-    while w < WIN31.len() {
+    while w < 4 {
         let mut i = 0;
         while i < 36 {
             assert!(WIN31[w][i] <= 1 << 31);
+            t[w][i] = if WIN31[w][i] == 1 << 31 {
+                i32::MAX
+            } else {
+                WIN31[w][i] as i32
+            };
             i += 1;
         }
         w += 1;
     }
+    t
 };
 
 impl Lane for i32 {
@@ -87,25 +95,22 @@ impl Lane for i32 {
     const ROTS: &'static [Self::Rot] = &ROT31;
     const ZERO: i32 = 0;
     fn load(x: i32) -> i32 {
-        x
+        x << 1
     }
     fn half(self) -> i32 {
         self >> 1
     }
     fn sqrt3_2(self) -> i32 {
-        ((self as i64 * SQRT3_2_31 as i64 + (1 << 30)) >> 31) as i32
+        2 * mulh(self, SQRT3_2_31)
     }
     fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
-        let (a, b, c, s) = (a as i64, b as i64, c as i64, s as i64);
-        (
-            ((a * c + b * s + (1 << 30)) >> 31) as i32,
-            ((b * c - a * s + (1 << 30)) >> 31) as i32,
-        )
+        (2 * (mulh(a, c) + mulh(b, s)), 2 * (mulh(b, c) - mulh(a, s)))
     }
+    /// Q27 x Q31 / 2^32 is Q26: no doubling.
     fn win(self, w: usize, i: usize) -> i64 {
-        (self as i64 * WIN31[w.min(SHORT)][i.min(35)] as i64 + (1 << 30)) >> 31
+        mulh(self, WIN31_I32[w.min(SHORT)][i.min(35)]) as i64
     }
-    // `v` is a `win` product, an exact i32 here (see the window bound above): these saturate
+    // `v` is a `win` product, an exact i32 here: these saturate
     // only the 32-bit sum (one qadd/qsub on ARMv6), and narrowing is exact.
     fn add_sat(ov: i32, v: i64) -> i32 {
         ov.saturating_add(v as i32)
@@ -298,10 +303,31 @@ fn long_subband<L: Lane>(
     sb: usize,
 ) {
     let y = dct4_18::<L>(x);
+    if sb & 1 == 0 {
+        long_out::<L, false>(&y, w, ov, out, sb);
+    } else {
+        long_out::<L, true>(&y, w, ov, out, sb);
+    }
+}
+
+/// `long_subband`'s window, overlap-add and frequency inversion, which only an ODD subband has.
+#[inline(always)]
+fn long_out<L: Lane, const ODD: bool>(
+    y: &[L; 18],
+    w: usize,
+    ov: &mut [i32; 18],
+    out: &mut [[i32; 32]; 18],
+    sb: usize,
+) {
+    let sb = sb & 31; // sb < 32 always: no bounds check, no panic path
     for r in 0..9 {
         let (p, q) = (y[9 + r], -y[8 - r]);
-        put(out, sb, r, L::add_sat(ov[r], p.win(w, r)));
-        put(out, sb, 17 - r, L::sub_sat(ov[17 - r], p.win(w, 17 - r)));
+        let a = L::add_sat(ov[r], p.win(w, r));
+        let b = L::sub_sat(ov[17 - r], p.win(w, 17 - r));
+        // One of the time slots r and 17 - r is odd.
+        let (neg_a, neg_b) = (ODD && r & 1 == 1, ODD && r & 1 == 0);
+        out[r][sb] = if neg_a { a.saturating_neg() } else { a };
+        out[17 - r][sb] = if neg_b { b.saturating_neg() } else { b };
         ov[r] = L::narrow(q.win(w, 18 + r));
         ov[17 - r] = L::narrow(q.win(w, 35 - r));
     }
@@ -342,14 +368,18 @@ fn magnitude<'a>(x: impl IntoIterator<Item = &'a i32>) -> u32 {
     x.into_iter().fold(0, |m, &v| m | v.unsigned_abs())
 }
 
-/// The alias-reduction butterflies across the boundary below subband `sb`.
+/// The alias-reduction butterflies across the boundary below subband `sb`. Each sum is rounded
+/// to a multiple of 2 Q26 units (its high word, doubled with saturation): at most 1 unit off,
+/// where two `mulh` products would be up to 4 and break SPEC 5's bound.
 fn alias(xr: &mut [i32; 576], sb: usize) {
     for i in 0..8 {
         let (u, d) = (18 * sb - 1 - i, 18 * sb + i);
         let (bu, bd) = (xr[u] as i64, xr[d] as i64);
         let (cs, ca) = (CS[i] as i64, CA[i] as i64);
-        xr[u] = sat((bu * cs - bd * ca + (1 << 30)) >> 31);
-        xr[d] = sat((bd * cs + bu * ca + (1 << 30)) >> 31);
+        let a = ((bu * cs + bd * -ca + (1 << 31)) >> 32) as i32;
+        let b = ((bd * cs + bu * ca + (1 << 31)) >> 32) as i32;
+        xr[u] = a.saturating_add(a);
+        xr[d] = b.saturating_add(b);
     }
 }
 

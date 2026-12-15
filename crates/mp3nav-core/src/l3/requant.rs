@@ -77,9 +77,31 @@ const fn mant43_e(n: u32, e: u32) -> u32 {
     m as u32
 }
 
+/// `line_any` for the values and exponents nearly every line has, else `line_any` itself. With
+/// the shift s of `line_any` at 34 or more, its product matters only from bit 33 up, so the high
+/// word is enough, and the result is below 2^31: the same value without a 64-bit shift or clamp.
+#[inline(always)]
+fn line(v: i32, e4: i32) -> i32 {
+    let n = v.unsigned_abs() as usize;
+    if n == 0 {
+        return 0;
+    }
+    if n < TABLE_LEN {
+        let k = 3 - (e4 >> 2) - EXP43[n] as i32; // s - 33
+        if (1..32).contains(&k) {
+            let hi = (POW43[n] as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64) >> 32;
+            let mag = (((hi as u32 >> k) + 1) >> 1) as i32;
+            return if v < 0 { -mag } else { mag };
+        }
+    }
+    line_any(v, e4)
+}
+
 /// Q26 value of sign(v) |v|^(4/3) 2^(e4/4), rounded to nearest with halves away from zero, and
 /// clamped to i32: an overload gives i32::MAX, or i32::MIN when negative.
-fn line(v: i32, e4: i32) -> i32 {
+#[cold]
+#[inline(never)]
+fn line_any(v: i32, e4: i32) -> i32 {
     let n = v.unsigned_abs().min(MAX_IS);
     if n == 0 {
         return 0;
@@ -176,4 +198,23 @@ pub fn requantize(
         }
     }
     xr.iter_mut().skip(end).for_each(|x| *x = 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `line`'s high-word shortcut gives `line_any`'s value for every table entry, its
+    /// neighbours past the table, both signs and every exponent the syntax can produce:
+    /// e4 = global_gain - 210 - 8 subblock_gain - 4m (scalefac + pretab), -210 - 56 - 72..=45.
+    #[test]
+    fn line_matches_line_any() {
+        for e4 in -400..=60 {
+            for n in 0..TABLE_LEN as i32 + 8 {
+                for v in [n, -n] {
+                    assert_eq!(line(v, e4), line_any(v, e4), "v {v} e4 {e4}");
+                }
+            }
+        }
+    }
 }

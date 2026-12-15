@@ -14,8 +14,10 @@
 //! sfb 12), which has no scalefactor, takes the coding of the band below in the same window
 //! (R10, R10a). Bands that are not intensity-coded get MS when it is on, else stay as they are.
 //!
-//! The factors are Q31 constants; each product is 64-bit, rounded to nearest (halves up) and
-//! clamped to i32, so nothing wraps.
+//! The factors are Q31 constants. Intensity products are 64-bit, rounded to nearest (halves up)
+//! and clamped to i32; MS products are `mulh`'s, at most 4 Q26 units low, and the doubling of
+//! their sum saturates. Nothing wraps.
+use crate::fixed::mulh;
 use crate::header::{Header, Mode};
 use crate::l3::scalefactors::Scalefactors;
 use crate::l3::sideinfo::GranuleChannel;
@@ -41,7 +43,7 @@ type Factor = (u32, u32);
 const ONE: Factor = (1 << 31, 0);
 
 /// round(x m 2^-(31 + sh)), halves up, clamped to i32. |x m| stays below 2^63 - 2^61:
-/// |x| <= 2^32 with m = 1/√2 (MS), or |x| <= 2^31 with m <= 2^31 (intensity); sh <= 31.
+/// |x| <= 2^31 with m <= 2^31; sh <= 31.
 fn mul(x: i64, (m, sh): Factor) -> i32 {
     let s = 31 + sh;
     ((x * m as i64 + (1 << (s - 1))) >> s).clamp(i32::MIN as i64, i32::MAX as i64) as i32
@@ -264,11 +266,15 @@ pub fn process(
     }
 }
 
-/// L = (M + S)/√2, R = (M - S)/√2 on the paired lines.
+/// 1/√2 in Q31.
+const SQRT1_2: i32 = POW2_NEG_QUARTER[2] as i32;
+
+/// L = (M + S)/√2, R = (M - S)/√2 on the paired lines. Each product is at most 2^31/(2√2) in
+/// magnitude, so the sums fit an i32 before they are doubled.
 fn mid_side(left: &mut [i32], right: &mut [i32]) {
     for (l, r) in left.iter_mut().zip(right) {
-        let (m, s) = (*l as i64, *r as i64);
-        *l = mul(m + s, (POW2_NEG_QUARTER[2], 0));
-        *r = mul(m - s, (POW2_NEG_QUARTER[2], 0));
+        let (m, s) = (mulh(*l, SQRT1_2), mulh(*r, SQRT1_2));
+        *l = (m + s).saturating_add(m + s);
+        *r = (m - s).saturating_add(m - s);
     }
 }

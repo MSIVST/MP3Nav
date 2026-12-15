@@ -32,10 +32,5 @@ overflow-checks = false
 inherits = "release"
 opt-level = "s"
 
-# The firmware blob: opt-level 3 does not fit its slot (81,228 of 79,008 B for the frame API alone).
-[profile.release-fw]
-inherits = "release"
-opt-level = 2
-
 [profile.dev.package.mp3nav-core]
 opt-level = 2
