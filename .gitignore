@@ -1,3 +1,7 @@
 /target
 /refs
 __pycache__/
+/tools/fw/harness.bin
+/tools/fw/harness.elf
+/tools/fw/harness.o
+/tools/fw/include/
