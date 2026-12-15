@@ -78,6 +78,7 @@ fn lut_root(t: u8) -> (u16, u8) {
 }
 
 /// One codeword: the leaf value (x << 4 | y, or vwxy for count1).
+#[inline(always)]
 fn symbol(r: &mut BitReader, (base, first): (u16, u8)) -> u8 {
     let base = base as usize;
     let mut bits = first as u32;
