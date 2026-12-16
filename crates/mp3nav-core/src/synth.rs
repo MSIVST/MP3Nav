@@ -24,19 +24,24 @@
 //!   Z_m e^(-i pi (4m + 1)/(4N)) = y_2m - i y_(N-1-2m). The 8-point DFT is radix 2 over two
 //!   4-point DFTs (W8^2 = -i; W8^1 and W8^3 cost one 1/sqrt(2) product per part).
 //!
-//! Number formats: S (Q26) is rounded to Q24 for the DCT; X is kept in Q24 (i32); D is Q16 and
-//! exact; each output sums its 16 X D products in i64 (Q40: 2^25 per PCM LSB) and is rounded
-//! once to PCM (halves up) and saturated. Every value in the DCT graph is a linear form of its
-//! inputs with an L1 norm of at most 32 (test `dct_graph_is_dct2_within_headroom`), so DCT
-//! inputs of at most 2^25 (2.0) keep every i32 below 2^30 plus rounding. A slot with some
-//! |S| >= 2.0 is shifted right by the extra bits before the DCT and its X shifted back,
-//! saturating at i32; |X| reaches 128 (the Q24 limit) only when the slot's |S| sum to 128.
+//! Number formats: S (Q26) is rounded to Q24 for the DCT; X leaves it in Q24 and is kept rounded
+//! to Q22 (i32); D is Q16 and exact. Each output sums its 16 X D products in an i32, each cut to
+//! Q22 (2^7 per PCM LSB), and is rounded to PCM (halves up) and saturated. The 12 factors of an
+//! output outside m = 3 and 4 fit 16 bits, so their products are the ARM1176's one-cycle
+//! `smlawb`/`smlawt`; the other 4 take the two-cycle `smmla`, against three for the exact 64-bit
+//! `smlal`. `taps` proves at compile time that no sum can overflow.
+//!
+//! Every value in the DCT graph is a linear form of its inputs with an L1 norm of at most 32
+//! (test `dct_graph_is_dct2_within_headroom`), so DCT inputs of at most 2^25 (2.0) keep every
+//! i32 below 2^30 plus rounding. A slot with some |S| >= 2.0 is shifted right by the extra bits
+//! before the DCT and its X shifted back, saturating at i32; |X| reaches 128 (the limit of both
+//! Q24 and Q22 as kept) only when the slot's |S| sum to 128.
 use core::ops::{Add, Neg, Sub};
 
 use crate::fixed::mulh;
 use crate::tables::window::{D, POST2, POST4, POST8, POST16, PRE4, PRE8, PRE16, SQRT1_2};
 
-/// Synthesis state of one channel: X_0..X_31 (Q24) of the last 16 slots, each written to rows r
+/// Synthesis state of one channel: X_0..X_31 (Q22) of the last 16 slots, each written to rows r
 /// and r + 16 so that the 16 newest are always rows `pos..pos + 16`, newest first. All zero is
 /// a valid, freshly reset state.
 #[repr(C)]
@@ -102,28 +107,32 @@ impl Synth {
         self.slot_unrounded(s, |j, acc| pcm[(j & 31) * N] = to_pcm(acc));
     }
 
-    /// `slot` before rounding: `emit(j, acc)` once for each output j < 32, with acc in Q40
-    /// (2^25 per PCM LSB), not clamped.
-    pub(crate) fn slot_unrounded(&mut self, s: &[i32; 32], mut emit: impl FnMut(usize, i64)) {
+    /// `slot` before rounding: `emit(j, acc)` once for each output j < 32, with acc in Q22
+    /// (2^7 per PCM LSB), not clamped.
+    pub(crate) fn slot_unrounded(&mut self, s: &[i32; 32], mut emit: impl FnMut(usize, i32)) {
         let pos = (self.pos.wrapping_sub(1) & 15) as usize;
         self.pos = pos as u32;
         let (new, copy) = self.x.split_at_mut(16);
         dct32(s, &mut new[pos]);
-        copy_row(&mut copy[pos], &new[pos]);
-        // Pairs of slots (2m old, 2m + 1 old), with the taps of pair m in W[j][_][m]. The sums
-        // are exact (no overflow in i64), so the order of the products does not matter.
-        let (ages, _) = self.x[pos..pos + 16].as_chunks::<2>();
-        let mut out16 = 0i64;
-        for ([_, o], w) in ages.iter().zip(&W[0][1]) {
-            out16 += o[0] as i64 * w[1] as i64;
+        // Q24 to Q22. On its own: merged into the copy it costs 1.7% more estimated cycles.
+        for x in &mut new[pos] {
+            *x = x.saturating_add(2) >> 2;
         }
-        emit(0, window_sum(ages, 0, &W[0][0]));
-        emit(16, out16);
+        copy_row(&mut copy[pos], &new[pos]);
+        // Pairs of slots (2m old, 2m + 1 old); there are always 8.
+        let (ages, _) = self.x[pos..pos + 16].as_chunks::<2>();
+        let Some(ages) = ages.first_chunk() else {
+            return;
+        };
+        emit(0, window_sum(ages, [16, 16], 8, &W[0][0]));
+        // X_0, not X_16, of the odd slots; the even ones have no part in out_16.
+        emit(16, window_sum(ages, [16, 0], 4, &W[0][1]));
         // Iterating over `W` instead costs 8% more instructions in `slot` on ARM1176.
         #[allow(clippy::needless_range_loop)]
         for j in 1..16 {
-            emit(j, window_sum(ages, j, &W[j][0]));
-            emit(32 - j, window_sum(ages, j, &W[j][1]));
+            let at = [16 + j, 16 - j];
+            emit(j, window_sum(ages, at, 8, &W[j][0]));
+            emit(32 - j, window_sum(ages, at, 8, &W[j][1]));
         }
     }
 }
@@ -134,59 +143,86 @@ impl Default for Synth {
     }
 }
 
-/// sum_m a_m w[m][0] + b_m w[m][1] (module docs). One sum at a time: with both of a pair's sums
-/// in one loop, the compiler spilled the 16 history values they share. `ages` always holds 8
-/// pairs; `take` tells the compiler so (both measured: 13% of `slot` on ARM1176).
+/// sum_m a_m A_m + b_m B_m (module docs) in Q22 for the factors `w`, with a_m and b_m at
+/// X_f and X_g. Each product is cut down to Q22, by half a unit on average: `bias` is
+/// half the number of products that are not 0. One sum at a time: with both of a pair's sums in
+/// one loop the compiler spills the history values they share (6% more estimated cycles).
 #[inline(always)]
-fn window_sum(ages: &[[[i32; 32]; 2]], j: usize, w: &[[i32; 2]; 8]) -> i64 {
-    let j = j & 15; // j < 16 always: no bounds check, no panic path
-    let mut sum = 0;
-    for ([e, o], w) in ages.iter().take(8).zip(w) {
-        sum += e[16 + j] as i64 * w[0] as i64 + o[16 - j] as i64 * w[1] as i64;
-    }
-    sum
+fn window_sum(x: &[[[i32; 32]; 2]; 8], [f, g]: [usize; 2], bias: i32, w: &Taps) -> i32 {
+    let (f, g) = (f & 31, g & 31); // both < 32 always: no bounds check, no panic path
+    let side = |m: usize, ab: i32| mulwb(x[m][0][f], ab) + mulwt(x[m][1][g], ab);
+    // X back in Q24 (it was an i32 there) and the factor in Q30.
+    let mid = |m: usize, [a, b]: [i32; 2]| mulh(x[m][0][f] << 2, a) + mulh(x[m][1][g] << 2, b);
+    bias + side(0, w.side[0])
+        + side(1, w.side[1])
+        + side(2, w.side[2])
+        + mid(3, w.mid[0])
+        + mid(4, w.mid[1])
+        + side(5, w.side[3])
+        + side(6, w.side[4])
+        + side(7, w.side[5])
 }
 
-/// The window taps of D in the order `slot_unrounded` reads them, signs folded in (module
-/// docs): for pair m, W[j][0][m] = [D_(64m+j), -D_(64m+32+j)] for out_j, j < 16, and
-/// W[j][1][m] = [-D_(64m+32-j), -D_(64m+64-j)] for out_(32-j), 0 < j < 16;
-/// W[0][1][m] = [0, -D_(64m+48)] for out_16.
-static W: [[[[i32; 2]; 8]; 2]; 16] = window_taps(&D);
+/// floor(x h / 2^16) for h the signed low half of `p` (ARMv6 `smulwb`, `smlawb`).
+#[inline(always)]
+fn mulwb(x: i32, p: i32) -> i32 {
+    ((x as i64 * p as i16 as i64) >> 16) as i32
+}
 
-const fn window_taps(d: &[i32; 512]) -> [[[[i32; 2]; 8]; 2]; 16] {
-    let mut w = [[[[0; 2]; 8]; 2]; 16];
-    let mut m = 0;
-    while m < 8 {
-        let r = 64 * m;
-        w[0][0][m] = [d[r], -d[r + 32]];
-        w[0][1][m] = [0, -d[r + 48]];
-        let mut j = 1;
-        while j < 16 {
-            w[j][0][m] = [d[r + j], -d[r + 32 + j]];
-            w[j][1][m] = [-d[r + 32 - j], -d[r + 64 - j]];
-            j += 1;
-        }
-        m += 1;
+/// `mulwb` for the high half of `p` (`smulwt`, `smlawt`).
+#[inline(always)]
+fn mulwt(x: i32, p: i32) -> i32 {
+    ((x as i64 * (p >> 16) as i64) >> 16) as i32
+}
+
+/// The 16 window factors of one output, signs folded in (module docs): A_m multiplies a_m and
+/// B_m multiplies b_m.
+struct Taps {
+    /// B_m << 16 | A_m (Q16, 16 bits each) for m = 0, 1, 2, 5, 6, 7.
+    side: [i32; 6],
+    /// [A_m, B_m] in Q30 for m = 3 and 4, where some |D| need 18 bits.
+    mid: [[i32; 2]; 2],
+}
+
+/// `W[j]` holds the factors of out_j and out_(32-j), for j = 0 those of out_0 and out_16.
+static W: [[Taps; 2]; 16] = {
+    let mut w = [const { [taps(0), taps(16)] }; 16];
+    let mut j = 1;
+    while j < 16 {
+        w[j] = [taps(j), taps(32 - j)];
+        j += 1;
     }
     w
-}
-
-/// Every |D| is below 2^20, so a window sum (16 products with an i32 X) stays below 2^55.
-const _: () = {
-    let mut i = 0;
-    while i < D.len() {
-        assert!(D[i] > -(1 << 20) && D[i] < 1 << 20);
-        i += 1;
-    }
 };
 
-/// Q40 (2^25 per LSB) to PCM: rounded to nearest, halves up, saturated, for |acc| < 2^56
-/// (every window sum, see above).
-fn to_pcm(acc: i64) -> i16 {
-    // Below 2^56, (acc + 2^24) >> 25 fits an i32, so its low word is exact, and the clamp is an
-    // i32 one (one `ssat` on ARMv6) instead of an i64 one.
-    let v = ((acc + (1 << 24)) >> 25) as i32;
-    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+/// The factors of out_o, o < 32: A_m = D_(64m+o) (o < 16), 0 (o = 16) or -D_(64m+o), and
+/// B_m = -D_(64m+32+o).
+const fn taps(o: usize) -> Taps {
+    let (mut side, mut mid) = ([0; 6], [[0; 2]; 2]);
+    let (mut sum, mut m) = (0i64, 0);
+    while m < 8 {
+        let d = D[64 * m + o];
+        let a = if o < 16 { d } else { -d * (o > 16) as i32 };
+        let b = -D[64 * m + 32 + o];
+        if m == 3 || m == 4 {
+            assert!(a.abs() < 1 << 17 && b.abs() < 1 << 17);
+            mid[m - 3] = [a << 14, b << 14];
+        } else {
+            assert!(a as i16 as i32 == a && b as i16 as i32 == b);
+            side[if m < 3 { m } else { m - 2 }] = b << 16 | a & 0xffff;
+        }
+        sum += a.abs() as i64 + b.abs() as i64;
+        m += 1;
+    }
+    // |X| <= 2^29 in Q22. 88: one unit for each cut, `bias`, and the half LSB `to_pcm` adds.
+    assert!((sum << (29 - 16)) + 88 <= i32::MAX as i64);
+    Taps { side, mid }
+}
+
+/// Q22 (2^7 per LSB) to PCM: rounded to nearest, halves up, saturated, for every window sum
+/// (`taps` leaves room for the half LSB).
+fn to_pcm(acc: i32) -> i16 {
+    ((acc + 64) >> 7).clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
 /// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
@@ -433,7 +469,7 @@ mod tests {
             let exact = model.slot(&s);
             let mut seen = 0u32;
             synth.slot_unrounded(&s, |j, acc| {
-                let d = acc as f64 / (1u64 << 25) as f64 - exact[j];
+                let d = acc as f64 / 128.0 - exact[j];
                 sum2 += d * d;
                 max = max.max(d.abs());
                 n += 1;
@@ -447,10 +483,52 @@ mod tests {
         assert!(rms <= 0.02 && max <= 0.1, "RMS {rms}, max {max}");
     }
 
+    /// Every output reads its own two X of each pair of slots with its own factors, also for the
+    /// loudest history the state can hold (X at the limits, signed to push the sum furthest): the
+    /// i32 sum is within its 16 cuts of the exact one, so it neither wraps nor mixes up a column.
+    #[test]
+    fn window_sums_match_the_exact_sum_at_the_limits() {
+        for o in 0..32 {
+            let j = if o <= 16 { o } else { 32 - o };
+            let (at, bias, w) = match o {
+                0 => ([16, 16], 8, &W[0][0]),
+                16 => ([16, 0], 4, &W[0][1]),
+                _ => ([16 + j, 16 - j], 8, &W[j][(o > 16) as usize]),
+            };
+            for sign in [1, -1] {
+                // Columns other than the two of this output hold the opposite limit.
+                let (mut x, mut exact) = ([[[0i32; 32]; 2]; 8], 0i64);
+                for (m, x) in x.iter_mut().enumerate() {
+                    // X_32 = 0: out_16 has no a_m.
+                    let a =
+                        [D[64 * m + o], 0, -D[64 * m + o]][(o >= 16) as usize + (o > 16) as usize];
+                    for (x, (n, d)) in x
+                        .iter_mut()
+                        .zip([(16 + j, a), (16 - j, -D[64 * m + 32 + o])])
+                    {
+                        let limit = if sign * d >= 0 {
+                            (1 << 29) - 1
+                        } else {
+                            -(1 << 29)
+                        };
+                        *x = [-limit; 32];
+                        if n < 32 {
+                            x[n] = limit;
+                        }
+                        exact += limit as i64 * d as i64;
+                    }
+                }
+                let got = window_sum(&x, at, bias, w) as f64;
+                let exact = exact as f64 / 65536.0;
+                assert!((got - exact).abs() <= 8.0, "out_{o}: {got}, exact {exact}");
+            }
+        }
+    }
+
     /// SPEC 4.4: halves round up, and PCM saturates.
     #[test]
     fn to_pcm_rounds_halves_up_and_saturates() {
-        let lsb = 1i64 << 25;
+        let lsb = 1 << 7;
         for (acc, want) in [
             (lsb / 2, 1),
             (lsb / 2 - 1, 0),
@@ -460,8 +538,8 @@ mod tests {
             (-3 * lsb / 2, -1),
             (32767 * lsb + lsb / 2, 32767),
             (-32768 * lsb - lsb / 2, -32768),
-            (i64::MAX >> 15, 32767),
-            (i64::MIN >> 15, -32768),
+            (i32::MAX - 64, 32767),
+            (i32::MIN, -32768),
         ] {
             assert_eq!(to_pcm(acc), want, "acc {acc}");
         }
