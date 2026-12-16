@@ -9,6 +9,9 @@ unit, worst-case load not reported — see below).
 
 ## Repos and branches
 
+- **Branch `safe-window-loop`** (2026-12-15, from `main` at `337bc11`): the
+  synthesis window in 32-bit sums with one-cycle multiplies, safe Rust (plan 5
+  workstream 9). All gates pass; not merged, not on the unit.
 - **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`. Plans 1–5
   were merged into it on 2026-12-15 (fast-forward, `c8c9c5e` → `dcf45fb`, 153
   commits). The `plan1-…` to `plan5-speed-size` branches still exist and hold
@@ -24,16 +27,23 @@ unit, worst-case load not reported — see below).
   (943 frame + 1,235 stream minimized files). WSL fuzz clone:
   `~/mp3nav-rs-fuzz` (corpus, artifacts, logs; target/ was mostly cleaned).
 
-## Verified state (gates run 7, 2026-12-15: plan 5 workstream 8 in)
+## Verified state (gates run 8, 2026-12-15: plan 5 workstream 9 in)
 
-- **ARM GATES PASS** (run 7, `target/arm/gates_run7.log`): T3 16.25, T4 19.44,
-  T5 23.23 M instr/s (interim gates 23.8/28.2/33.8; final targets
-  11.9/14.1/16.9 = Helix). T7 stack peaks 1,720 B (O3) / 1,780 B (`-s`) vs
-  interim 2,048 / final 1,024. T8 reported: frame 51,932 B, stream 67,463 B
+- **ARM GATES PASS** (run 8, `target/arm/gates_run8.log`): T3 16.13, T4 19.32,
+  T5 23.11 M instr/s (interim gates 23.8/28.2/33.8; final targets
+  11.9/14.1/16.9 = Helix). T7 stack peaks 1,720 B (O3) / 1,844 B (`-s`) vs
+  interim 2,048 / final 1,024. T8 reported: frame 52,980 B, stream 68,511 B
   vs final 40,960. T6 state 22,440 B ≤ 24,576. T1/T2 precision: worst RMS
-  0.2899 LSB, max 1 — at the Annex A floor (minimp3-class).
-- Host gates: `cargo test --locked --workspace`, `tools/precision.py`,
-  `tools/stream_checks.py`, `tools/work_checks.py` all PASS.
+  0.2900 LSB, max 1 — at the Annex A floor (minimp3-class).
+- Estimated cycles (ARM1176 timings, no cache misses, never measured on the
+  unit): 243.9M for 10 s at 128k, 291.3M at 320k; before workstream 9 269.8M
+  and 317.2M.
+- Host gates: `cargo test --locked --workspace` (211), `tools/precision.py`,
+  `tools/stream_checks.py`, `tools/work_checks.py`, `tools/malformed_checks.py`
+  all PASS.
+- After workstream 9, the fuzz corpus and the junk set through `check_files`
+  with overflow checks on: 8,002 checks, 0 failures. The ARM replay (over 4 h)
+  has not been repeated on it, nor any fuzzing.
 - 24 h fuzz campaign clean (frame 35.08M execs, stream 4.42M, 0 crashes), but
   it ran on `d4813c5`, before Plan 5. The Plan 5 code (`01233e8`: new Huffman
   word reader, requantiser, hybrid) has had only short runs on 2026-12-15:
@@ -87,7 +97,8 @@ loop (neutral).
 all Huffman peek variants, stereo pow2/clamp forms, requantize indexing,
 outlines of hybrid/dct4_18/requantize, force-inline dct32 (+4.5%), in-place
 DCT-II-32 graph (+0.07%), win-clamp hoisting, `put` indexing, window tap
-factoring (exact analysis: zero cross-output coincidences), alias zero-skip,
+factoring (an exact symmetry exists, plan 5 ledger; sharing the factors in safe
+Rust costs more spills than it saves loads), alias zero-skip,
 flushed-silence skip (0 slots in gate files), truncating DCT input map
 (precision-safe but +0.47% net via reshuffle), accumulator BitReader (+5.9%),
 opt-level "z" (breaks panic link).
@@ -97,8 +108,10 @@ opt-level "z" (breaks panic link).
    alone missed a stage-3 save/restore bug (outputs overwritten by restored
    inputs) that cost a full gates run. `f406e33` fixed it: saved components
    feed later DFT3 inputs directly, never restored into the array.
-2. Judge optimizations by **total** profile instructions, never by the
-   edited function's share — inlining reshuffle routinely absorbs local
+2. Judge optimizations by **total** profile instructions (better: estimated
+   cycles, where `smull`/`smlal` cost 3, `smmla` 2, `smlawb` 1; workstream 9 is
+   -0.8% by instructions and -9.6% by cycles), never by the edited function's
+   share — inlining reshuffle routinely absorbs local
    gains (peek8, sign-bit, truncation map all looked good locally).
 3. `target/arm/profile.py` (scratch, git-ignored) has a
    symbol-attribution artifact: blocks in gaps get attributed to preceding
@@ -138,9 +151,11 @@ opt-level "z" (breaks panic link).
    LUT 13-bit packing −1,006 B/~+3% Huffman, memcpy elimination ~536 B —
    individually poor rates, decide once against the T3 margin).
 3. **Window loop in assembly** (plan 5 workstream 8): measured -14% at 128k,
-   -11% at 320k on top of run 7, but it needs `unsafe`. Left out on
+   -11% at 320k in instructions on top of run 7 (before workstream 9, which
+   takes part of that gain), but it needs `unsafe`. Left out on
    2026-12-15 by the user's choice; take it up if the unit stutters.
-4. **Repeat the 24 h fuzz campaign** (frame and stream) on the Plan 5 code.
+4. **Repeat the 24 h fuzz campaign** (frame and stream) on the Plan 5 code, and
+   the ARM replay on workstream 9.
 5. **Backup or remote**: the user chooses where.
 6. The HA `low_freq_20hz_31hz` outlier is closed: a lag artifact of
    `compare()`, RMS 0.289 at the true lag (2026-12-15).

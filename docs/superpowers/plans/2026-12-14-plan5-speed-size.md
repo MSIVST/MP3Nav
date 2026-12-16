@@ -55,8 +55,9 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
    the exact FIR cost; reducing them needs a fast-polyphase identity, not
    reformatting — investigate only with a proven identity and §5 re-checks.
    **Outcome:** in-place graph implemented and measured +0.07% O3 (rejected,
-   see below); window factoring exhausted exactly (zero cross-output tap
-   coincidences; only `out_0` pairs, −0.06% for +560 B — rejected).
+   see below); window factoring measured (only `out_0` pairs, −0.06% for
+   +560 B — rejected; the "zero cross-output coincidences" found here was
+   wrong, see the correction in the ledger).
 2. **IMDCT-36 rotations (in `long_subband`'s 19%).** 21 rots + 6×DFT3 per
    subband. `Lane::rot` for `i32` does `r.min(len-1)` clamps and bounds-checked
    table loads (hybrid.rs:92-99); passing `[cos, sin]` values like synth does
@@ -131,6 +132,20 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
      `ldm` of four taps, `smlal`): another -13.7% / -11.3%, needs `unsafe`. Inline `asm!` for the
      sums only gave -4.3% / -3.5%: the compiler spills around it.
 
+9. **Window sums in 32 bits with one-cycle multiplies (2026-12-15, safe Rust).** Judged by estimated
+   ARM1176 cycles (DDI 0301H issue and latency figures, single issue, every access a cache hit), not
+   by instructions: `smull`/`smlal` take 3 cycles, `smmla` 2, `smlawb`/`smlawt` 1. X is kept in Q22,
+   the 12 factors per output that fit 16 bits are packed in pairs, the other 4 stay in Q30.
+   - Estimated cycles 269.8M -> 243.9M at 128k (-9.6%), 317.2M -> 291.3M at 320k (-8.2%); `-s` -11.0% /
+     -9.6%. Instructions 162.60M -> 161.36M (-0.8%), 194.53M -> 193.29M (-0.6%); `-s` -7.9% / -6.9%.
+     Not measured on hardware. Gates run 8 passes: T3 16.13, T4 19.32, T5 23.11; worst file 0.2900
+     LSB; `-s` stack 1,780 -> 1,844 B.
+   - Code + tables +356 B (O3), +1,048 B (`-s`).
+   - Synthesis error RMS 0.0112 -> 0.0145 LSB, max 0.0645 -> 0.0876 over 3.2e7 samples (bound 0.02, 0.1).
+   - Rejected on the way, in estimated cycles at 128k: both sums of a pair in one loop +6.0%; the Q22
+     rounding merged into the row copy +1.7%; every factor by `smmla` in Q30 257.3M; one set of
+     factors for both outputs (mirror symmetry, see the ledger) 262M, as the compiler spills more.
+
 ## Rejected experiments (measured, do not retry)
 
 - Rounded high-word products (`(a b + 2^31) >> 32`, then doubled) in the DCT and IMDCT: +2.4% at
@@ -144,7 +159,8 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
 - Taking subbands above the last non-zero line as silent without looking at them: -0.3%, and wrong
   unless it allows for the 8 lines alias reduction adds (`18 sb >= nz + 8`).
 - 32-bit accumulators in the window sums (taps in Q27, `smmla`): slower (+0.8%) and over the
-  synthesis bound (RMS 0.072 LSB).
+  synthesis bound (RMS 0.072 LSB). Superseded by workstream 9: that count was in instructions, and
+  Q30 factors fit (no output's |D| sum past 2.73).
 
 - Stereo `mul` power-of-two fast path: +445k instr (checks cost more on the MS
   path than intensity savings repay).
@@ -223,7 +239,11 @@ Function sizes (O3 `bench.elf`): `frame_l3` 13,444 B, `dct32` 5,292 B,
   (`w0=±w1`, `w0=±w3`, … per (j,m)) and within-output pairs only for
   `out_0` (e-taps symmetric, o-taps antisymmetric in m). The `out_0`
   factoring measured −137,880 instr (−0.06%) for +560 B of `-s` text —
-  reverted as a poor trade; the window is otherwise irreducible exactly.
+  reverted as a poor trade.
+  **Correction (2026-12-15):** that analysis only compared equal m. The
+  factors of `out_(32−j)` are those of `out_j` at 7 − m (a ones negated),
+  exactly, for all 15 pairs. It halves the factors to load, not the
+  products; in safe Rust it lost to extra spills (workstream 9).
 - Outlining `dct4_18` (`#[inline(never)]`): measured stack peak on the
   damaged subset **rises** in both builds (−s 2,012 → 2,172 B, O3 1,800 →
   2,052 B, both over the 2,048 B interim gate) — caller frames grow and both
