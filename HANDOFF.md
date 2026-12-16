@@ -3,15 +3,17 @@
 Clean-room Rust MPEG-audio (Layers I/II/III) decoder replacing MP3Nav (the
 user's hardened Rockbox libMAD, C) for ARM1176 firmware — specifically the
 user's Garmin device project (`C:\.Claude_Garmin`). Spec: `spec/SPEC.md`
-(v0.7). Plans: `docs/superpowers/plans/` (Plans 1–4 done, Plan 5 speed/size
-in progress, Plan 6 firmware blob — see below).
+(v0.7). Plans: `docs/superpowers/plans/` (Plans 1–4 done; Plan 5 speed/size
+passes the interim gates, final targets not met; Plan 6 firmware: plays on the
+unit, worst-case load not reported — see below).
 
 ## Repos and branches
 
-- **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch
-  `plan5-speed-size` stacked on `plan4-hardening` → `plan3-stream-api` →
-  `plan2-layers-1-2` → `plan1-layer3-frame-decoder` → `main` (spec only).
-  ~105 commits ahead of main. **No remote.** HEAD at handoff: `5327f6d`.
+- **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`. Plans 1–5
+  were merged into it on 2026-12-15 (fast-forward, `c8c9c5e` → `dcf45fb`, 153
+  commits). The `plan1-…` to `plan5-speed-size` branches still exist and hold
+  nothing that `main` lacks. **No remote**, and no
+  other backup is recorded.
 - C predecessor (reference only — clean-room: do not copy decoder code from
   it): `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter` (MP3Nav C, GPL).
 - Garmin project: `C:\.Claude_Garmin` (firmware RE + own firmware work;
@@ -32,15 +34,18 @@ in progress, Plan 6 firmware blob — see below).
   0.2899 LSB, max 1 — at the Annex A floor (minimp3-class).
 - Host gates: `cargo test --locked --workspace`, `tools/precision.py`,
   `tools/stream_checks.py`, `tools/work_checks.py` all PASS.
-- 24 h fuzz campaign clean (frame 35.08M execs, stream 4.42M, 0 crashes);
-  ARM replay PASS on final corpus. Panic-free ARM link is proven by
+- 24 h fuzz campaign clean (frame 35.08M execs, stream 4.42M, 0 crashes), but
+  it ran on `d4813c5`, before Plan 5. The Plan 5 code (`01233e8`: new Huffman
+  word reader, requantiser, hybrid) has had only short runs on 2026-12-15:
+  frame 4 min, stream 9 min, 0 crashes.
+- ARM replay PASS on final corpus. Panic-free ARM link is proven by
   `tools/arm/build_arm.py` on every build (undefined
   `mp3nav_rs_panic_is_reachable` = fail).
 - Precision: worst RMS 0.2899 LSB vs FFmpeg float (16-bit rounding floor is
   0.289). The C MP3Nav had a 1–3 LSB synthesis error (Rockbox `costab12`
   typo + 14-bit ARMv5E window); ours does not — see bench README.
 
-## Plan 6 (firmware blob) — done in emulation, needs hardware
+## Plan 6 (firmware) — on the unit since 2026-12-15
 
 - `tools/fw/build_blob.py` builds the Garmin harness blob (Thumb harness.c
   from `C:\.Claude_Garmin\scripts\mp3nav_fw\` + `libmp3nav_ffi.a`
@@ -52,8 +57,20 @@ in progress, Plan 6 firmware blob — see below).
   peak private stack 1,884 B of 16 KiB. Recorded baselines:
   `tools/fw/mp3nav_pcm_rs.json` (ours differ from C baselines in last-bit
   rounding only). Rockbox analysis in the Plan 6 doc is superseded background.
-- **Remaining:** load `tools/fw/harness.bin` into the Garmin firmware build
-  and run the on-unit listening/loading test. Needs the physical device.
+- `tools/fw/harness.bin` is a stream-API test harness and cannot go into the
+  firmware: the unit's glue (`C:\.Claude_Garmin\scripts\mp3_v45b\mp3_glue.c`)
+  calls the frame API from the slot 0x013ACA60..0x013BFF00 (79,008 B). The blob
+  for that is built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with
+  the `release` profile; it fits because the Layer I/II code is compiled for
+  size (`optimize(size)`, nightly, ARM only).
+- **On the unit:** firmware v45S, with the decoder at `01233e8` (blob 73,240 B).
+  User report 2026-12-15: "fast and sounds great". v45T, on the unit now, has
+  the same decoder plus a fix in the firmware's seek handler (about 100 ms of
+  the track start played on resume; not a decoder fault). Both are in
+  `C:\.Claude_Garmin\RELEASE_CANDIDATES\`. v45S needs 3 to 13% more
+  instructions than the C decoder; cycles on the unit were never measured.
+- **Not reported yet:** a 320 kbit/s MP3 while scrolling the map or
+  recalculating a route, the heaviest load.
 
 ## Plan 5 optimization ledger (detail in the plan doc's Rejected section)
 
@@ -107,14 +124,12 @@ opt-level "z" (breaks panic link).
 
 ## Remaining work
 
-1. **Plan 6 on-unit test** (needs hardware). `tools/fw/harness.bin` is a
-   stream-API test harness and cannot go into the firmware: the unit's glue
-   (`C:\.Claude_Garmin\scripts\mp3_v45b\mp3_glue.c`) calls the frame API
-   from the slot 0x013ACA60..0x013BFF00 (79,008 B). The blob for that is
-   built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with the
-   `release` profile; it fits because the Layer I/II code is compiled for
-   size (`optimize(size)`, nightly, ARM only).
-2. **Plan 5 final gates** (research-grade, in expected-value order):
+1. **Worst-case test on the unit** (the user; needs no new build): a 320 kbit/s
+   MP3 while scrolling the map or recalculating a route. Stutter would mean too
+   little CPU; item 3 is the reserve for that.
+2. **Plan 5 final gates.** Open user decision: chase Helix, or accept "plays
+   clean on the unit". Even item 3 would leave T3 near 14.0 and T4 near 17.2
+   against 11.9 and 14.1. Ideas (research-grade, in expected-value order):
    fast-polyphase window identity (512 mults/slot is the exact FIR cost;
    exact factoring exhausted), lower-multiply DCT-II/DCT-IV factorizations
    (current Chen-Hao/DFT8 forms costed near-optimal; LLM-style merging is
@@ -125,7 +140,9 @@ opt-level "z" (breaks panic link).
 3. **Window loop in assembly** (plan 5 workstream 8): measured -14% at 128k,
    -11% at 320k on top of run 7, but it needs `unsafe`. Left out on
    2026-12-15 by the user's choice; take it up if the unit stutters.
-4. The HA `low_freq_20hz_31hz` outlier is closed: a lag artifact of
+4. **Repeat the 24 h fuzz campaign** (frame and stream) on the Plan 5 code.
+5. **Backup or remote**: the user chooses where.
+6. The HA `low_freq_20hz_31hz` outlier is closed: a lag artifact of
    `compare()`, RMS 0.289 at the true lag (2026-12-15).
 
 ## Environment and commands
