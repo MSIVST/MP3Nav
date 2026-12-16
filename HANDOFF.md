@@ -1,4 +1,4 @@
-# MP3Nav-RS Handoff (2026-12-15)
+# MP3Nav-RS Handoff (2026-12-16)
 
 Clean-room Rust MPEG-audio (Layers I/II/III) decoder replacing MP3Nav (the
 user's hardened Rockbox libMAD, C) for ARM1176 firmware — specifically the
@@ -11,7 +11,8 @@ unit, worst-case load not reported — see below).
 
 - **Branch `safe-window-loop`** (2026-12-15, from `main` at `337bc11`): the
   synthesis window in 32-bit sums with one-cycle multiplies, safe Rust (plan 5
-  workstream 9). All gates pass; not merged, not on the unit.
+  workstream 9). All gates pass; merged into `main` on 2026-12-16 at
+  `a435140`, and on the unit in firmware v45U.
 - **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`. Plans 1–5
   were merged into it on 2026-12-15 (fast-forward, `c8c9c5e` → `dcf45fb`, 153
   commits). The `plan1-…` to `plan5-speed-size` branches still exist and hold
@@ -73,12 +74,15 @@ unit, worst-case load not reported — see below).
   for that is built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with
   the `release` profile; it fits because the Layer I/II code is compiled for
   size (`optimize(size)`, nightly, ARM only).
-- **On the unit:** firmware v45S, with the decoder at `01233e8` (blob 73,240 B).
-  User report 2026-12-15: "fast and sounds great". v45T, on the unit now, has
-  the same decoder plus a fix in the firmware's seek handler (about 100 ms of
-  the track start played on resume; not a decoder fault). Both are in
-  `C:\.Claude_Garmin\RELEASE_CANDIDATES\`. v45S needs 3 to 13% more
-  instructions than the C decoder; cycles on the unit were never measured.
+- **On the unit:** firmware v45U, with the decoder at `a435140` (blob 73,592 B),
+  confirmed by the hash of the file on the card. User report 2026-12-16:
+  "mp3nav-rs seems to work great!". v45U keeps the v45T fix in the firmware's
+  seek handler (about 100 ms of the track start played on resume; not a decoder
+  fault). v45S had the decoder at `01233e8` ("fast and sounds great",
+  2026-12-15). All are in `C:\.Claude_Garmin\RELEASE_CANDIDATES\`; roll back
+  with v45T. Cycles on the unit were never measured.
+- **Not rerun on this decoder:** the 4+ hour ARM replay and the long fuzz runs
+  (the 24 h runs covered `d4813c5`).
 - **Not reported yet:** a 320 kbit/s MP3 while scrolling the map or
   recalculating a route, the heaviest load.
 
