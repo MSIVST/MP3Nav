@@ -636,16 +636,18 @@ fn reused_stream_forgets_the_zero_runs() {
 
 #[test]
 fn first_frame_limit_counts_bytes_after_the_tags() {
-    // The first frame's header must fit in the first 65,536 bytes after the ID3v2 tags:
-    // 65,532 junk bytes open, 65,533 are FORMAT, with or without a tag in front (plan 4,
-    // task 4).
+    // The first frame's header must fit in the first 131,072 bytes after the ID3v2 tags:
+    // 131,068 junk bytes open, 131,069 are FORMAT, with or without a tag in front (plan 4,
+    // task 4). 65,536 junk bytes open: the HydrogenAudio pack's
+    // `09_stream_damage-garbage_64k_before_first_frame` failed at the old 65,536 limit.
     let tone = fixture("valid/m1_cbr128_stereo_tone.mp3");
     let want = clean(&tone);
-    for n in [65_532usize, 65_533] {
+    for n in [65_536usize, 131_068, 131_069] {
+        let opens = n != 131_069;
         let mut data = vec![0x55u8; n];
         data.extend_from_slice(&tone);
         let o = clean(&data);
-        if n == 65_532 {
+        if opens {
             assert_eq!(o.open, Ok(()), "{n} junk bytes");
             assert!(o.pcm == want.pcm, "{n} junk bytes");
         } else {
@@ -655,13 +657,37 @@ fn first_frame_limit_counts_bytes_after_the_tags() {
         tagged.resize(tagged.len() + n, 0x55);
         tagged.extend_from_slice(&tone);
         let o = clean(&tagged);
-        if n == 65_532 {
+        if opens {
             assert_eq!(o.open, Ok(()), "tag + {n} junk bytes");
             assert!(o.pcm == want.pcm, "tag + {n} junk bytes");
         } else {
             assert_eq!(o.open, Err(StreamError::Format), "tag + {n} junk bytes");
         }
     }
+}
+
+#[test]
+fn vbri_tag_frame_is_not_played() {
+    // A VBR file whose first frame holds a Fraunhofer VBRI tag (here in place of the Xing tag
+    // at byte 36) plays as its audio frames alone, untrimmed: VBRI has no padding field. The
+    // duration is exact from the tag's frame count, 79 frames with the tag frame, 78 without.
+    // The HydrogenAudio pack's `13_extended-vbri_fraunhofer_layout.mp3` played the tag frame as
+    // 1,152 silent samples.
+    let data = fixture("container/lame_vbr2_joint.mp3");
+    let audio_at = frame_offsets(&data)[1].0;
+    let twin = clean(&data[audio_at..]);
+    assert_eq!(twin.pcm.len(), 78 * 1152 * 2);
+
+    let mut vbri = data.clone();
+    vbri[36..40].copy_from_slice(b"VBRI");
+    vbri[40..46].copy_from_slice(&[0, 1, 0x08, 0xD1, 0, 75]);
+    vbri[46..50].copy_from_slice(&27_902u32.to_be_bytes());
+    vbri[50..54].copy_from_slice(&79u32.to_be_bytes());
+    let o = clean(&vbri);
+    assert_eq!(o.open, Ok(()));
+    assert_eq!(o.pcm.len(), twin.pcm.len());
+    assert!(o.pcm == twin.pcm);
+    assert_eq!((o.duration, o.exact), (Some(78 * 1152), true));
 }
 
 /// A source of one repeated frame, `len` bytes long (past 4 GiB in the test below).

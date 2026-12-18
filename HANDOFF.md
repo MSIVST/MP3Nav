@@ -9,6 +9,14 @@ unit, worst-case load not reported — see below).
 
 ## Repos and branches
 
+- **Branch `ha-pack-fixes`** (2026-12-18, from `main` at `8d2fbeb`): SPEC 0.8, a
+  first-frame search limit of 131,072 bytes (was 65,536) and VBRI tag frames.
+  Stream API only; the frame-API code (the unit's) is unchanged. HydrogenAudio
+  pack, 240 files scored with the site's Octave scripts
+  (`C:\.Claude_MP3_Rockbox\ha_score_20261218`): 94.17% → 94.79%, and no other
+  test changed. The user decided on 2026-12-18 to leave out iTunSMPB, free
+  format, emphasis, the CRC mid-stream start and mp3PRO; that is the rest of
+  the 5.2 points lost.
 - **Branch `safe-window-loop`** (2026-12-15, from `main` at `337bc11`): the
   synthesis window in 32-bit sums with one-cycle multiplies, safe Rust (plan 5
   workstream 9). All gates pass; merged into `main` on 2026-12-16 at
@@ -34,6 +42,7 @@ unit, worst-case load not reported — see below).
   T5 23.11 M instr/s (interim gates 23.8/28.2/33.8; final targets
   11.9/14.1/16.9 = Helix). T7 stack peaks 1,720 B (O3) / 1,844 B (`-s`) vs
   interim 2,048 / final 1,024. T8 reported: frame 52,980 B, stream 68,511 B
+  (68,743 B on branch `ha-pack-fixes`)
   vs final 40,960. T6 state 22,440 B ≤ 24,576. T1/T2 precision: worst RMS
   0.2900 LSB, max 1 — at the Annex A floor (minimp3-class).
 - Estimated cycles (ARM1176 timings, no cache misses, never measured on the

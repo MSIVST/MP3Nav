@@ -1,6 +1,6 @@
 # MP3Nav-RS specification
 
-Version 0.7, 2026-12-13. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
+Version 0.8, 2026-12-18. Status: approved targets; plan 1 complete (branch `plan1-layer3-frame-decoder`);
 plan 2 complete (branch `plan2-layers-1-2`, stacked on plan 1); plan 3 complete (branch
 `plan3-stream-api`, stacked on plan 2); plan 4 complete (branch `plan4-hardening`, stacked on plan 3):
 the 24 h fuzz campaign (4 workers per target) found nothing, and the ARM replay passes on the
@@ -11,6 +11,8 @@ final corpus.
 0.5 specifies the stream API (§6.1, §7, §8, §9) for plan 3.
 0.6 specifies hardening (§6, §6.1 Limits, §7, §8, §9) for plan 4.
 0.7 records plan 4 complete (see Status).
+0.8: the first-frame search limit is 131,072 bytes, and a VBRI tag frame is a tag frame (§6.1 Open
+steps 3 and 4), from the HydrogenAudio decoder test pack.
 
 MP3Nav-RS is a clean-room Rust MPEG audio decoder that replaces MP3Nav (hardened Rockbox libMAD, GPL)
 in bare-metal ARM1176 firmware. It has the same C interface, a permissive licence, and measured
@@ -369,15 +371,16 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      - A tag is excluded only when it lies after the first frame.
      - No byte past the audio range is decoded.
      - On a forward-only source the range runs to the end of input.
-  3. **First frame:** the first offset after the tags, within 65,536 bytes, where a valid header (§4.1)
-     starts and is **confirmed**.
+  3. **First frame:** the first offset after the tags, within 131,072 bytes, where a valid header (§4.1)
+     starts and is **confirmed**. (0.8: was 65,536. The HydrogenAudio pack puts exactly 65,536 junk
+     bytes before a first frame.)
      - Confirmed: the next non-zero byte after the frame starts a header compatible with it. The
        frame is also confirmed when only zero bytes follow it before the end of the audio range (or
        of the input), or before the end of a full window. A header that the end of a full window
        cuts off is taken as compatible.
      - Compatible: the same version, layer, sample rate and channel count.
      - A candidate whose frame is not wholly in the input cannot be confirmed. The search limit
-       counts whole headers: one that starts within the 65,536 bytes but ends past them is outside.
+       counts whole headers: one that starts within the 131,072 bytes but ends past them is outside.
      - No confirmed frame → `ERR_FORMAT`.
      - `channels` and `rate` come from this frame.
   4. **Xing/Info tag:** a Layer III first frame is a tag frame when it holds `Xing` or `Info` at byte
@@ -389,6 +392,11 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
      - **LAME extension:** if the next 4 bytes are `LAME`, `Lavf` or `Lavc`, the encoder delay D is
        the 12 bits at extension + 21 and the padding P the next 12 bits.
      - A field that does not fit in the frame is absent; F = 0 is absent.
+     - **VBRI tag (0.8):** with no `Xing` or `Info` id, a Layer III first frame is also a tag frame
+       when it holds `VBRI` at byte 36 (32 bytes after the header, in every mode). The byte count
+       (BE u32 at id + 10) is B; it counts the tag frame. The frame count (BE u32 at id + 14) counts
+       the tag frame too, so F is that count − 1. The tag is VBR, with no TOC and no LAME extension:
+       its delay, quality and seek table are not used, so the output is not trimmed.
      - The tag frame is not played.
      - The first audio frame is the frame after the tag frame, or the first frame when there is no
        tag. Decoded samples are numbered from 0 at its first sample.

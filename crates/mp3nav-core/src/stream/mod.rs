@@ -29,7 +29,7 @@ const PCM_SAMPLES: usize = 1152;
 /// a buffer by it.
 const LOOKAHEAD: usize = 2048;
 /// How far into the input the first frame may start, counted from the end of the ID3v2 tags.
-const FIRST_FRAME_SCAN: u64 = 65_536;
+const FIRST_FRAME_SCAN: u64 = 131_072;
 /// Frames the bitrate scan walks.
 const SCAN_FRAMES: u32 = 64;
 /// Decoder delay of the filter bank, added to the encoder delay (SPEC 6.1, gapless trim).

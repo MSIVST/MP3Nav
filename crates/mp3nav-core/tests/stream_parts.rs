@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use mp3nav_core::header::{Header, compatible, find_frame, parse_header};
+use mp3nav_core::header::{Header, Layer, compatible, find_frame, parse_header};
 use mp3nav_core::stream::source::{MemorySource, Source};
 use mp3nav_core::stream::tags::{id3v2_len, trailing_tags_len};
 use mp3nav_core::stream::window::Window;
@@ -321,6 +321,44 @@ fn xing_encoder_ids() {
         assert_eq!(x.lame, lame);
         assert_eq!(x.delay, if lame { 576 } else { 0 });
     }
+}
+
+/// `frame` with a Fraunhofer VBRI tag at byte 36: version 1, delay 2,257, quality 75, then the
+/// byte count `bytes` and the frame count `frames` (both count the tag frame), as in the
+/// HydrogenAudio pack's `13_extended-vbri_fraunhofer_layout.mp3`.
+fn with_vbri(frame: &[u8], bytes: u32, frames: u32) -> Vec<u8> {
+    let mut f = frame.to_vec();
+    f[36..40].copy_from_slice(b"VBRI");
+    f[40..46].copy_from_slice(&[0, 1, 0x08, 0xD1, 0, 75]);
+    f[46..50].copy_from_slice(&bytes.to_be_bytes());
+    f[50..54].copy_from_slice(&frames.to_be_bytes());
+    f
+}
+
+#[test]
+fn vbri_fields() {
+    let (frame, h) = first_frame(&fixture("container", "lame_t_cbr160"));
+    assert_eq!(parse(&frame, &h), None);
+    let v = with_vbri(&frame, 134_346, 232);
+    // F counts the audio frames only, as Xing's F does: 232 - 1.
+    let x = parse(&v, &h).expect("a VBRI tag");
+    assert_eq!(
+        (
+            x.vbr, x.frames, x.bytes, x.has_toc, x.lame, x.delay, x.padding
+        ),
+        (true, 231, 134_346, false, false, 0, 0)
+    );
+    // A frame count of 0 is absent.
+    assert_eq!(parse(&with_vbri(&frame, 134_346, 0), &h).unwrap().frames, 0);
+    // A field cut off by the frame end is absent; the frame is still the tag frame.
+    let x = parse(&v[..36 + 16], &h).expect("a VBRI tag");
+    assert_eq!((x.frames, x.bytes), (0, 134_346));
+    // Only Layer III carries the tag.
+    let mut l2 = v.clone();
+    l2[1] = (l2[1] & !0x06) | 0x04;
+    let h2 = parse_header([l2[0], l2[1], l2[2], l2[3]]).unwrap();
+    assert_eq!(h2.layer, Layer::II);
+    assert_eq!(parse(&l2, &h2), None);
 }
 
 #[test]

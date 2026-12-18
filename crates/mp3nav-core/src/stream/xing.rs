@@ -1,4 +1,4 @@
-//! The Xing/Info tag frame and its LAME extension (SPEC 6.1, open step 4).
+//! The Xing/Info tag frame and its LAME extension, or a VBRI tag frame (SPEC 6.1, open step 4).
 
 use crate::header::{Header, Layer};
 
@@ -41,17 +41,34 @@ fn id_at(frame: &[u8], at: usize) -> Option<bool> {
     }
 }
 
+/// Where a Fraunhofer VBRI tag's id starts: 32 bytes after the header, in every mode.
+const VBRI_AT: usize = 36;
+
+/// A VBRI tag, as Xing fields: VBR, B from its byte count (which counts the tag frame), F from its
+/// frame count less the tag frame. Its delay and TOC are not used (SPEC 6.1, open step 4).
+fn vbri(frame: &[u8]) -> Option<Xing> {
+    if frame.get(VBRI_AT..VBRI_AT + 4)? != b"VBRI" {
+        return None;
+    }
+    Some(Xing {
+        vbr: true,
+        bytes: be32(frame, VBRI_AT + 10).unwrap_or(0),
+        frames: be32(frame, VBRI_AT + 14).unwrap_or(0).saturating_sub(1),
+        ..Xing::default()
+    })
+}
+
 /// Parses the tag of a Layer III first frame (`frame` is the whole frame); `None` when it is not
-/// a tag frame.
+/// a tag frame. A Xing/Info tag is looked for first, then a VBRI tag.
 pub fn parse(frame: &[u8], h: &Header) -> Option<Xing> {
     if h.layer != Layer::III {
         return None;
     }
     let plain = 4 + h.side_info_len();
-    let (at, vbr) = match id_at(frame, plain) {
-        Some(v) => (plain, v),
-        None if h.protected => (plain + 2, id_at(frame, plain + 2)?),
-        None => return None,
+    let (at, vbr) = match (id_at(frame, plain), h.protected) {
+        (Some(v), _) => (plain, v),
+        (None, true) if let Some(v) = id_at(frame, plain + 2) => (plain + 2, v),
+        _ => return vbri(frame),
     };
     let mut x = Xing {
         vbr,
