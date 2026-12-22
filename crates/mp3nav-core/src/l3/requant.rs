@@ -77,19 +77,66 @@ const fn mant43_e(n: u32, e: u32) -> u32 {
     m as u32
 }
 
+/// `2^(r/3)` in Q31 for r = 0..3.
+const CBRT2_Q31: [u32; 3] = [1 << 31, mant43(2), mant43(4)];
+
+/// Fast `(mant43(n), exp43(n))` for `TABLE_LEN <= n <= MAX_IS`, within 7 ULPs of `mant43(n)`
+/// (over 28 bits of precision) using 3-step Newton-Raphson inverse cube root in `u64` (no `u128`,
+/// no divisions).
+fn mant43_fast(n: u32) -> (u32, u32) {
+    const INV3: u64 = 0x5555_5556; // round(2^32 / 3)
+    const INIT_C0: u32 = 2_561_947_992; // round(1.193 * 2^31)
+    const INIT_C1: u64 = 884_763_263; // round(0.206 * 2^32)
+
+    let b = 31 - n.leading_zeros();
+    let x = (n << (31 - b)) as u64; // Q31 in [1, 2)
+    let mut y = (INIT_C0 - ((x * INIT_C1) >> 32) as u32) as u64; // Q31
+    for _ in 0..3 {
+        let y2 = (y * y) >> 31;
+        let y3 = (y2 * y) >> 31;
+        let xy3 = (x * y3) >> 31;
+        let f = (((4u64 << 31) - xy3) * INV3) >> 32;
+        y = (y * f) >> 31;
+    }
+    let x2 = (x * x) >> 31;
+    let y2 = (y * y) >> 31;
+    let p = (x2 * y2) >> 31;
+    let mut q = (4 * b) / 3;
+    let r = ((4 * b) % 3) as usize;
+    let mut m = (p * CBRT2_Q31[r] as u64) >> 31;
+    while m >= (1u64 << 32) {
+        m >>= 1;
+        q += 1;
+    }
+    (m as u32, q)
+}
+
 /// `line_any` for the values and exponents nearly every line has, else `line_any` itself. With
 /// the shift s of `line_any` at 34 or more, its product matters only from bit 33 up, so the high
 /// word is enough, and the result is below 2^31: the same value without a 64-bit shift or clamp.
+/// `k_base = 3 - (e4 >> 2)`, `q = POW2_QUARTER[(e4 & 3) as usize] as u64`, and `one` is the
+/// band's precomputed `|v| == 1` value (all hoisted per band).
 #[inline(always)]
-fn line(v: i32, e4: i32) -> i32 {
-    let n = v.unsigned_abs() as usize;
-    if n == 0 {
+fn line_band(v: i32, e4: i32, k_base: i32, q: u64, one: i32) -> i32 {
+    if v == 0 {
         return 0;
     }
+    if k_base >= 1 {
+        if v == 1 {
+            return one;
+        }
+        if v == -1 {
+            return -one;
+        }
+    }
+    let n = v.unsigned_abs() as usize;
     if n < TABLE_LEN {
-        let k = 3 - (e4 >> 2) - EXP43[n] as i32; // s - 33
-        if (1..32).contains(&k) {
-            let hi = (POW43[n] as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64) >> 32;
+        let k = k_base - EXP43[n] as i32; // s - 33
+        if k >= 32 {
+            return 0;
+        }
+        if k >= 1 {
+            let hi = (POW43[n] as u64 * q) >> 32;
             let mag = (((hi as u32 >> k) + 1) >> 1) as i32;
             return if v < 0 { -mag } else { mag };
         }
@@ -109,8 +156,7 @@ fn line_any(v: i32, e4: i32) -> i32 {
     let (m, e) = if (n as usize) < TABLE_LEN {
         (POW43[n as usize], EXP43[n as usize] as u32)
     } else {
-        let e = exp43(n);
-        (mant43_e(n, e), e)
+        mant43_fast(n)
     };
     // xr 2^26 = M 2^(E - 31) F 2^(e4 >> 2) 2^(-31) 2^26 = M F / 2^s, with M F in [2^62, 2^64).
     let p = m as u64 * POW2_QUARTER[(e4 & 3) as usize] as u64;
@@ -165,21 +211,62 @@ pub fn requantize(
 ) {
     let end = end.min(576);
     let mut put = |lo: u16, hi: u16, e4: i32| {
+        let lo = lo as usize;
+        if lo >= end {
+            return;
+        }
+        let k_base = 3 - (e4 >> 2);
+        let q = POW2_QUARTER[(e4 & 3) as usize] as u64;
+        // For |v| == 1: POW43[1] = 2^31, EXP43[1] = 0, so hi = q >> 1.
+        let one = if k_base >= 1 && k_base < 32 {
+            ((((q >> 1) as u32 >> k_base) + 1) >> 1) as i32
+        } else {
+            0
+        };
         let lines = xr
             .iter_mut()
             .zip(is)
             .take((hi as usize).min(end))
-            .skip(lo as usize);
-        lines.for_each(|(x, &v)| *x = line(v, e4));
+            .skip(lo);
+        // For `n < TABLE_LEN` (256), `EXP43[n]` lies in `0..=10`. So when `11 <= k_base <= 31`,
+        // `k = k_base - EXP43[n]` is guaranteed to lie in `1..=31` for every table entry: no
+        // per-line `k` range checks needed.
+        if (11..=31).contains(&k_base) {
+            lines.for_each(|(x, &v)| {
+                *x = if v == 0 {
+                    0
+                } else {
+                    let n = v.unsigned_abs() as usize;
+                    if n == 1 {
+                        if v < 0 { -one } else { one }
+                    } else if n < TABLE_LEN {
+                        let k = (k_base - EXP43[n] as i32) as u32;
+                        let hi = (POW43[n] as u64 * q) >> 32;
+                        let mag = (((hi as u32).wrapping_shr(k) + 1) >> 1) as i32;
+                        if v < 0 { -mag } else { mag }
+                    } else {
+                        line_any(v, e4)
+                    }
+                };
+            });
+        } else {
+            lines.for_each(|(x, &v)| *x = line_band(v, e4, k_base, q, one));
+        }
     };
     if !(gc.window_switching && gc.block_type == 2) {
         let starts = sfb::long(h);
         for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            if lo as usize >= end {
+                break;
+            }
             put(lo, hi, long_e4(gc, sf, b));
         }
     } else if !gc.mixed_block {
         let starts = sfb::short(h);
         for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            if 3 * lo as usize >= end {
+                break;
+            }
             let width = hi - lo;
             for w in 0..3 {
                 let first = 3 * lo + w * width;
@@ -190,6 +277,9 @@ pub fn requantize(
         let starts = sfb::mixed(h);
         let n_long = sfb::mixed_long_bands(h);
         for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            if lo as usize >= end {
+                break;
+            }
             let e4 = match b.checked_sub(n_long) {
                 None => long_e4(gc, sf, b),
                 Some(k) => short_e4(gc, sf, 3 + k / 3, k % 3),
@@ -204,17 +294,40 @@ pub fn requantize(
 mod tests {
     use super::*;
 
-    /// `line`'s high-word shortcut gives `line_any`'s value for every table entry, its
+    /// `line_band`'s high-word shortcut gives `line_any`'s value for every table entry, its
     /// neighbours past the table, both signs and every exponent the syntax can produce:
     /// e4 = global_gain - 210 - 8 subblock_gain - 4m (scalefac + pretab), -210 - 56 - 72..=45.
     #[test]
     fn line_matches_line_any() {
         for e4 in -400..=60 {
+            let k_base = 3 - (e4 >> 2);
+            let q = POW2_QUARTER[(e4 & 3) as usize] as u64;
+            let one = line_any(1, e4);
             for n in 0..TABLE_LEN as i32 + 8 {
                 for v in [n, -n] {
-                    assert_eq!(line(v, e4), line_any(v, e4), "v {v} e4 {e4}");
+                    assert_eq!(
+                        line_band(v, e4, k_base, q, one),
+                        line_any(v, e4),
+                        "v {v} e4 {e4}"
+                    );
                 }
             }
+        }
+    }
+
+    /// `mant43_fast` matches exact `mant43` in exponent and within 8 ULPs of mantissa across
+    /// every possible Huffman magnitude past `TABLE_LEN`.
+    #[test]
+    fn mant43_fast_matches_exact() {
+        for n in TABLE_LEN as u32..=MAX_IS {
+            let e_ref = exp43(n);
+            let m_ref = mant43_e(n, e_ref);
+            let (m_fast, e_fast) = mant43_fast(n);
+            assert_eq!(e_fast, e_ref, "n {n}");
+            assert!(
+                m_fast.abs_diff(m_ref) <= 8,
+                "n {n}: fast {m_fast}, ref {m_ref}"
+            );
         }
     }
 }

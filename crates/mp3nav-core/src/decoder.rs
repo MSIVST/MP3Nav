@@ -259,7 +259,7 @@ impl Decoder {
             });
             *sf_ch = s;
             let mut br = WordReader::at(&xr[1], at - 8 * first);
-            *end_ch = huffman::decode(&mut br, stop - 8 * first, gc, h, work);
+            *end_ch = huffman::decode_no_zero(&mut br, stop - 8 * first, gc, h, work);
             if let Some(xr_ch) = xr.get_mut(ch) {
                 requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
             }

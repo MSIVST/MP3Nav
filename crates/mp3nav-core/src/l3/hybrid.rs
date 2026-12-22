@@ -32,8 +32,8 @@ use crate::fixed::mulh;
 use crate::header::Header;
 use crate::l3::sideinfo::GranuleChannel;
 use crate::tables::imdct::{
-    CA, CS, NORMAL, POST6, POST18, PRE6, PRE18, ROT31, ROT62, SHORT, SQRT3_2_31, SQRT3_2_62, START,
-    STOP, W9, WIN31, WIN62,
+    CA, CS, NORMAL, POST6, PRE6, ROT31, ROT62, SHORT, SQRT3_2_31, SQRT3_2_62, START, STOP, WIN31,
+    WIN62,
 };
 use crate::tables::sfb;
 
@@ -50,10 +50,16 @@ const WIDE_FRAC: u32 = 8;
 /// inlined (no panic path at any optimisation level, SPEC 3).
 trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> {
     type Rot: Copy + 'static;
+    type Scalar: Copy + 'static;
     const ZERO: Self;
     /// The lane's rotation table (`ROT31`/`ROT62`); callers slice the ranges they use, so no
     /// per-rotation index clamp is needed (plan 5).
     const ROTS: &'static [Self::Rot];
+    /// 9-point DCT-II cosine constants: cos(pi/9), cos(2pi/9), cos(pi/18), cos(5pi/18).
+    const C1: Self::Scalar;
+    const C2: Self::Scalar;
+    const S1: Self::Scalar;
+    const S5: Self::Scalar;
     fn load(x: i32) -> Self;
     /// self / 2, rounded down.
     fn half(self) -> Self;
@@ -61,6 +67,10 @@ trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> 
     fn sqrt3_2(self) -> Self;
     /// (a + ib) e^(-it) for rotation `(cos t, sin t)` from `ROTS`.
     fn rot(a: Self, b: Self, e: Self::Rot) -> (Self, Self);
+    /// Pre-rotation `[cos(pi(2k+1)/72), sin(pi(2k+1)/72)]` for `k < 9` (reuses `WIN[NORMAL]`).
+    fn pre18(k: usize) -> Self::Rot;
+    /// `a * c1 + b * c2` (Q31/Q62).
+    fn mul_add(a: Self, c1: Self::Scalar, b: Self, c2: Self::Scalar) -> Self;
     /// self times value `i` of window `w`, in Q26, not clamped.
     fn win(self, w: usize, i: usize) -> i64;
     /// sat(ov + v) and sat(ov - v) of an overlap value and a `win` product.
@@ -92,8 +102,13 @@ static WIN31_I32: [[i32; 36]; 4] = {
 
 impl Lane for i32 {
     type Rot = [i32; 2];
+    type Scalar = i32;
     const ROTS: &'static [Self::Rot] = &ROT31;
     const ZERO: i32 = 0;
+    const C1: i32 = 2_017_974_537; // cos(pi/9), Q31
+    const C2: i32 = 1_645_067_915; // cos(2pi/9), Q31
+    const S1: i32 = 2_114_858_546; // cos(pi/18), Q31
+    const S5: i32 = 1_380_375_881; // cos(5pi/18), Q31
     fn load(x: i32) -> i32 {
         x << 1
     }
@@ -105,6 +120,13 @@ impl Lane for i32 {
     }
     fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
         (2 * (mulh(a, c) + mulh(b, s)), 2 * (mulh(b, c) - mulh(a, s)))
+    }
+    fn pre18(k: usize) -> [i32; 2] {
+        let k = k.min(8);
+        [WIN31_I32[NORMAL][17 - k], WIN31_I32[NORMAL][k]]
+    }
+    fn mul_add(a: i32, c1: i32, b: i32, c2: i32) -> i32 {
+        2 * (mulh(a, c1) + mulh(b, c2))
     }
     /// Q27 x Q31 / 2^32 is Q26: no doubling.
     fn win(self, w: usize, i: usize) -> i64 {
@@ -125,8 +147,13 @@ impl Lane for i32 {
 
 impl Lane for i64 {
     type Rot = [i64; 2];
+    type Scalar = i64;
     const ROTS: &'static [Self::Rot] = &ROT62;
     const ZERO: i64 = 0;
+    const C1: i64 = 4_333_567_320_897_763_126; // cos(pi/9), Q62
+    const C2: i64 = 3_532_756_447_825_785_444; // cos(2pi/9), Q62
+    const S1: i64 = 4_541_624_145_405_292_212; // cos(pi/18), Q62
+    const S5: i64 = 2_964_334_632_409_774_423; // cos(5pi/18), Q62
     fn load(x: i32) -> i64 {
         (x as i64) << WIDE_FRAC
     }
@@ -142,6 +169,13 @@ impl Lane for i64 {
             ((a * c + b * s + (1 << 61)) >> 62) as i64,
             ((b * c - a * s + (1 << 61)) >> 62) as i64,
         )
+    }
+    fn pre18(k: usize) -> [i64; 2] {
+        let k = k.min(8);
+        [WIN62[NORMAL][17 - k] as i64, WIN62[NORMAL][k] as i64]
+    }
+    fn mul_add(a: i64, c1: i64, b: i64, c2: i64) -> i64 {
+        ((a as i128 * c1 as i128 + b as i128 * c2 as i128 + (1 << 61)) >> 62) as i64
     }
     fn win(self, w: usize, i: usize) -> i64 {
         const S: u32 = 62 + WIDE_FRAC;
@@ -170,77 +204,51 @@ fn dft3<L: Lane>(a: Cx<L>, b: Cx<L>, c: Cx<L>) -> [Cx<L>; 3] {
     [(a.0 + sr, a.1 + si), (tr + er, ti - ei), (tr - er, ti + ei)]
 }
 
-/// 18-point DCT-IV through a 9-point complex DFT (module docs).
+/// 9-point DCT-II: `C[m] = sum_{k=0}^8 u[k] cos(pi * m * (2k + 1) / 18)`, 14 multiplies.
+fn dct2_9<L: Lane>(u: &[L; 9]) -> [L; 9] {
+    let s0 = u[0] + u[8];
+    let s1 = u[1] + u[7];
+    let s2 = u[2] + u[6];
+    let s3 = u[3] + u[5];
+    let s4 = u[4];
+    let c0 = s0 + s1 + s2 + s3 + s4;
+    let c6 = (s0 + s2 + s3).half() - (s1 + s4);
+    let t = s1.half() - s4;
+    let c2 = L::mul_add(s0 - s2, L::C1, s2 - s3, L::C2) + t;
+    let c4 = L::mul_add(s3 - s2, L::C1, s0 - s3, L::C2) - t;
+    let c8 = L::mul_add(s0 - s3, L::C1, s2 - s0, L::C2) - t;
+
+    let d0 = u[0] - u[8];
+    let d1 = u[1] - u[7];
+    let d2 = u[2] - u[6];
+    let d3 = u[3] - u[5];
+    let c3 = (d0 - d2 - d3).sqrt3_2();
+    let p1 = d1.sqrt3_2();
+    let c1 = L::mul_add(d0 + d3, L::S1, d2 - d3, L::S5) + p1;
+    let c5 = L::mul_add(d3 - d2, L::S1, d0 + d2, L::S5) - p1;
+    let c7 = L::mul_add(d0 + d2, L::S1, -(d0 + d3), L::S5) - p1;
+    [c0, c1, c2, c3, c4, c5, c6, c7, c8]
+}
+
+/// 18-point DCT-IV via 9 pre-rotations and two 9-point DCT-IIs (64 multiplies vs 96 for the
+/// 9-point complex DFT, worst-case intermediate L1 norm 11.76 < 16).
 fn dct4_18<L: Lane>(x: &[i32; 18]) -> [L; 18] {
-    let mut v = [(L::ZERO, L::ZERO); 9];
-    for (n, v) in v.iter_mut().enumerate() {
-        let (a, b) = (L::load(x[2 * n]), L::load(x[17 - 2 * n]));
-        *v = (a, b);
+    let (mut u, mut v) = ([L::ZERO; 9], [L::ZERO; 9]);
+    for k in 0..9 {
+        let (a, b) = (L::load(x[k]), L::load(x[17 - k]));
+        let (uk, vk) = L::rot(a, b, L::pre18(k));
+        u[k] = uk;
+        v[k] = if k & 1 == 0 { vk } else { -vk };
     }
-    for (v, &e) in v[1..].iter_mut().zip(&L::ROTS[PRE18..PRE18 + 8]) {
-        *v = L::rot(v.0, v.1, e);
-    }
-    // First DFT3 stage in place, transposed (plan 5): slot 3*m1 + n2 holds a[n2][m1], so
-    // stage n2 reads slots n2, n2+3, n2+6 and overwrites exactly those — one array instead
-    // of two in `long_subband`'s frame (the pair was 288 B of the i64 lane's 432 B of
-    // DCT locals at opt-level "s").
-    for n2 in 0..3 {
-        let r = dft3(v[n2], v[n2 + 3], v[n2 + 6]);
-        v[n2] = r[0];
-        v[n2 + 3] = r[1];
-        v[n2 + 6] = r[2];
-    }
-    // W9^(n2 m1) on a[m1][n2] = v[3*m1 + n2]: v[4] = a[1][1] (W9^1), v[5] = a[1][2] and
-    // v[7] = a[2][1] (W9^2), v[8] = a[2][2] (W9^4).
-    let tw = &L::ROTS[W9..W9 + 3];
-    v[4] = L::rot(v[4].0, v[4].1, tw[0]);
-    v[5] = L::rot(v[5].0, v[5].1, tw[1]);
-    v[7] = L::rot(v[7].0, v[7].1, tw[1]);
-    v[8] = L::rot(v[8].0, v[8].1, tw[2]);
-    // Second DFT3 stage in place over `v` viewed as 18 reals (slot 2i = v[i].0, slot
-    // 2i+1 = v[i].1; plan 5): each m1 iteration's writes (flat slots 2m and 17-2m for
-    // m = m1, m1+3, m1+6) overwrite slots whose inputs are already in registers (the
-    // dft3 result) or saved in scalars for the later iterations that still need them:
-    // v[3].0 / v[5].1 / v[6].0 / v[8].1 are saved before m1 = 0's writes and fed into
-    // m1 = 1's and m1 = 2's dft3 inputs directly (not restored into `v`: those slots
-    // hold m1 = 0's outputs by then); v[7].0 / v[7].1 likewise across m1 = 1. This drops
-    // the separate [L; 18] output array from `long_subband`'s frame. The loop body is
-    // shared: the unrolled form cost 2.3 KiB of size-build text for the same O3 speed.
-    let (mut s30, mut s51, mut s60, mut s81, mut s70, mut s71) =
-        (L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO, L::ZERO);
-    for m1 in 0..3 {
-        let (a0, a1, a2) = match m1 {
-            0 => {
-                s30 = v[3].0;
-                s51 = v[5].1;
-                s60 = v[6].0;
-                s81 = v[8].1;
-                (v[0], v[1], v[2])
-            }
-            1 => {
-                s70 = v[7].0;
-                s71 = v[7].1;
-                ((s30, v[3].1), v[4], (v[5].0, s51))
-            }
-            _ => ((s60, v[6].1), (s70, s71), (v[8].0, s81)),
-        };
-        for (m2, (re, im)) in dft3(a0, a1, a2).into_iter().enumerate() {
-            let m = m1 + 3 * m2;
-            let (zr, zi) = L::rot(re, im, L::ROTS[POST18 + m]);
-            // `get_mut` keeps this free of panic paths at every optimisation level (the
-            // computed indexes are not provable at opt-level "s").
-            if let Some(slot) = v.get_mut(m) {
-                slot.0 = zr;
-            }
-            if let Some(slot) = v.get_mut(8 - m) {
-                slot.1 = -zi;
-            }
-        }
-    }
+    let c = dct2_9(&u);
+    let s = dct2_9(&v);
     let mut y = [L::ZERO; 18];
-    for i in 0..9 {
-        y[2 * i] = v[i].0;
-        y[2 * i + 1] = v[i].1;
+    y[0] = c[0];
+    y[17] = -s[0];
+    for m in 1..9 {
+        let sm = s[9 - m];
+        y[2 * m] = c[m] + sm;
+        y[2 * m - 1] = c[m] - sm;
     }
     y
 }
@@ -310,6 +318,25 @@ fn long_subband<L: Lane>(
     }
 }
 
+#[inline(always)]
+fn long_out_step<L: Lane, const NEG_A: bool, const NEG_B: bool>(
+    y: &[L; 18],
+    w: usize,
+    ov: &mut [i32; 18],
+    out: &mut [[i32; 32]; 18],
+    sb: usize,
+    r: usize,
+) {
+    let (sb, r) = (sb & 31, r.min(8));
+    let (p, q) = (y[9 + r], -y[8 - r]);
+    let a = L::add_sat(ov[r], p.win(w, r));
+    let b = L::sub_sat(ov[17 - r], p.win(w, 17 - r));
+    out[r][sb] = if NEG_A { a.saturating_neg() } else { a };
+    out[17 - r][sb] = if NEG_B { b.saturating_neg() } else { b };
+    ov[r] = L::narrow(q.win(w, 18 + r));
+    ov[17 - r] = L::narrow(q.win(w, 35 - r));
+}
+
 /// `long_subband`'s window, overlap-add and frequency inversion, which only an ODD subband has.
 #[inline(always)]
 fn long_out<L: Lane, const ODD: bool>(
@@ -319,17 +346,16 @@ fn long_out<L: Lane, const ODD: bool>(
     out: &mut [[i32; 32]; 18],
     sb: usize,
 ) {
-    let sb = sb & 31; // sb < 32 always: no bounds check, no panic path
-    for r in 0..9 {
-        let (p, q) = (y[9 + r], -y[8 - r]);
-        let a = L::add_sat(ov[r], p.win(w, r));
-        let b = L::sub_sat(ov[17 - r], p.win(w, 17 - r));
-        // One of the time slots r and 17 - r is odd.
-        let (neg_a, neg_b) = (ODD && r & 1 == 1, ODD && r & 1 == 0);
-        out[r][sb] = if neg_a { a.saturating_neg() } else { a };
-        out[17 - r][sb] = if neg_b { b.saturating_neg() } else { b };
-        ov[r] = L::narrow(q.win(w, 18 + r));
-        ov[17 - r] = L::narrow(q.win(w, 35 - r));
+    if !ODD {
+        for r in 0..9 {
+            long_out_step::<L, false, false>(y, w, ov, out, sb, r);
+        }
+    } else {
+        for k in 0..4 {
+            long_out_step::<L, false, true>(y, w, ov, out, sb, 2 * k);
+            long_out_step::<L, true, false>(y, w, ov, out, sb, 2 * k + 1);
+        }
+        long_out_step::<L, false, true>(y, w, ov, out, sb, 8);
     }
 }
 
@@ -357,29 +383,50 @@ fn short_subband<L: Lane>(
 
 /// A subband with no input: the overlap alone.
 fn silent_subband(ov: &mut [i32; 18], out: &mut [[i32; 32]; 18], sb: usize) {
-    for (t, v) in ov.iter_mut().enumerate() {
-        put(out, sb, t, *v);
-        *v = 0;
+    let sb = sb & 31;
+    if sb & 1 == 0 {
+        for (row, v) in out.iter_mut().zip(ov.iter_mut()) {
+            row[sb] = *v;
+            *v = 0;
+        }
+    } else {
+        for (t, (row, v)) in out.iter_mut().zip(ov.iter_mut()).enumerate() {
+            row[sb] = if t & 1 == 1 { v.saturating_neg() } else { *v };
+            *v = 0;
+        }
     }
 }
 
-/// OR of the magnitudes: 0 when all are 0, below `FAST_LIMIT` when all are.
-fn magnitude<'a>(x: impl IntoIterator<Item = &'a i32>) -> u32 {
-    x.into_iter().fold(0, |m, &v| m | v.unsigned_abs())
+/// OR of `v ^ (v >> 31)`: 0 when every element is 0 or -1, and below `FAST_LIMIT` when every
+/// element lies in `-FAST_LIMIT..FAST_LIMIT` (1-instruction `eor` on ARM vs `cmp + rsbmi`).
+fn fast_magnitude<'a>(x: impl IntoIterator<Item = &'a i32>) -> u32 {
+    x.into_iter().fold(0, |m, &v| m | (v ^ (v >> 31)) as u32)
 }
 
 /// The alias-reduction butterflies across the boundary below subband `sb`. Each sum is rounded
 /// to a multiple of 2 Q26 units (its high word, doubled with saturation): at most 1 unit off,
 /// where two `mulh` products would be up to 4 and break SPEC 5's bound.
+#[inline(never)]
 fn alias(xr: &mut [i32; 576], sb: usize) {
+    let Some(mid) = 18usize.checked_mul(sb) else {
+        return;
+    };
+    let Some(lo) = mid.checked_sub(8) else {
+        return;
+    };
+    let Some(win) = xr.get_mut(lo..mid + 8) else {
+        return;
+    };
+    let Ok(win) = <&mut [i32; 16]>::try_from(win) else {
+        return;
+    };
     for i in 0..8 {
-        let (u, d) = (18 * sb - 1 - i, 18 * sb + i);
-        let (bu, bd) = (xr[u] as i64, xr[d] as i64);
+        let (bu, bd) = (win[7 - i] as i64, win[8 + i] as i64);
         let (cs, ca) = (CS[i] as i64, CA[i] as i64);
-        let a = ((bu * cs + bd * -ca + (1 << 31)) >> 32) as i32;
-        let b = ((bd * cs + bu * ca + (1 << 31)) >> 32) as i32;
-        xr[u] = a.saturating_add(a);
-        xr[d] = b.saturating_add(b);
+        let a = (((1i64 << 31) + bu * cs + bd * -ca) >> 32) as i32;
+        let b = (((1i64 << 31) + bd * cs + bu * ca) >> 32) as i32;
+        win[7 - i] = a.saturating_add(a);
+        win[8 + i] = b.saturating_add(b);
     }
 }
 
@@ -431,7 +478,12 @@ pub fn hybrid(
     };
     // Lines from `nz` on are 0, so boundaries with 8 zero lines on both sides are skipped.
     let nz = xr.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
-    for sb in 1..n_long.min((nz + 7) / 18 + 1) {
+    let active_long = if nz == 0 {
+        0
+    } else {
+        n_long.min((nz + 7) / 18 + 1)
+    };
+    for sb in 1..active_long {
         alias(xr, sb);
     }
     let xr: &[i32; 576] = xr;
@@ -440,16 +492,21 @@ pub fn hybrid(
     let mut band = 0;
     for (sb, ov) in overlap.iter_mut().enumerate() {
         if sb < n_long {
-            let x = &long[sb];
-            match magnitude(x) {
-                0 => silent_subband(ov, out, sb),
-                m if m < FAST_LIMIT => long_subband::<i32>(x, long_win, ov, out, sb),
-                _ => long_subband::<i64>(x, long_win, ov, out, sb),
+            if sb >= active_long {
+                silent_subband(ov, out, sb);
+            } else {
+                let x = &long[sb];
+                match fast_magnitude(x) {
+                    0 if x.iter().all(|&v| v == 0) => silent_subband(ov, out, sb),
+                    m if m < FAST_LIMIT => long_subband::<i32>(x, long_win, ov, out, sb),
+                    _ => long_subband::<i64>(x, long_win, ov, out, sb),
+                }
             }
         } else {
             let x = gather(xr, s, sb, &mut band);
-            match magnitude(x.as_flattened()) {
-                0 => silent_subband(ov, out, sb),
+            let flat = x.as_flattened();
+            match fast_magnitude(flat) {
+                0 if flat.iter().all(|&v| v == 0) => silent_subband(ov, out, sb),
                 m if m < FAST_LIMIT => short_subband::<i32>(&x, ov, out, sb),
                 _ => short_subband::<i64>(&x, ov, out, sb),
             }

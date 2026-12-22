@@ -74,16 +74,22 @@ impl<'a> WordReader<'a> {
         Self { words, bit }
     }
 
-    /// Next `n` bits (1 <= n <= 32) without consuming them.
+    /// Next 32 bits without consuming them.
     #[inline(always)]
-    pub fn peek(&self, n: u32) -> u32 {
+    pub fn peek32(&self) -> u32 {
         let i = self.bit >> 5;
         let o = (self.bit & 31) as u32;
         let (a, b) = match self.words.get(i..i + 2) {
             Some(&[a, b]) => (a as u32, b as u32),
             _ => (self.words.get(i).map_or(0, |&a| a as u32), 0),
         };
-        ((a << o) | (b >> 1 >> (31 - o))) >> (32 - n)
+        (a << o) | (b >> 1 >> (31 - o))
+    }
+
+    /// Next `n` bits (1 <= n <= 32) without consuming them.
+    #[inline(always)]
+    pub fn peek(&self, n: u32) -> u32 {
+        self.peek32() >> (32 - n)
     }
 
     #[inline(always)]

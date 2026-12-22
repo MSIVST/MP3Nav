@@ -124,9 +124,12 @@ impl Synth {
         let Some(ages) = ages.first_chunk() else {
             return;
         };
-        emit(0, window_sum(ages, [16, 16], 8, &W[0][0]));
+        // Out of line for out_0 and out_16: with `&W[0][0]` / `&W[0][1]` inlined as compile-time
+        // constants, LLVM constant-folds `mulwb`/`mulwt` into 8-instruction `umull` sequences
+        // instead of 1-cycle `smlawb`/`smlawt`.
+        emit(0, window_sum_cold_taps(ages, [16, 16], 8, &W[0][0]));
         // X_0, not X_16, of the odd slots; the even ones have no part in out_16.
-        emit(16, window_sum(ages, [16, 0], 4, &W[0][1]));
+        emit(16, window_sum_cold_taps(ages, [16, 0], 4, &W[0][1]));
         // Iterating over `W` instead costs 8% more instructions in `slot` on ARM1176.
         #[allow(clippy::needless_range_loop)]
         for j in 1..16 {
@@ -141,6 +144,11 @@ impl Default for Synth {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[inline(never)]
+fn window_sum_cold_taps(x: &[[[i32; 32]; 2]; 8], at: [usize; 2], bias: i32, w: &Taps) -> i32 {
+    window_sum(x, at, bias, w)
 }
 
 /// sum_m a_m A_m + b_m B_m (module docs) in Q22 for the factors `w`, with a_m and b_m at

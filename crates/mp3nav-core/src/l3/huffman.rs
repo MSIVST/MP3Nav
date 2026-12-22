@@ -22,6 +22,23 @@ pub fn decode(
     h: &Header,
     is: &mut [i32; 576],
 ) -> usize {
+    let line = decode_no_zero(br, end, gc, h, is);
+    zero_from(is, line)
+}
+
+/// Like `decode`, but leaves `is[returned..576]` untouched (for callers such as `Decoder` that
+/// pass the returned end directly to `requantize`, which never reads past it).
+///
+/// Not inlined: keeping Huffman out of `decode_channels` gives its hot symbol loop all ARM
+/// registers without spilling `base`/`shift` to the stack, and trims `decode_channels`'s frame.
+#[inline(never)]
+pub(crate) fn decode_no_zero(
+    br: &mut WordReader,
+    end: usize,
+    gc: &GranuleChannel,
+    h: &Header,
+    is: &mut [i32; 576],
+) -> usize {
     let big = (2 * gc.big_values as usize).min(576);
     // Region1 and region2 starts (2.4.2.7). Pure short blocks: region1 after 3 short bands of
     // each window; mixed blocks: after the first 8 bands of the mixed layout (R7a); neither has
@@ -42,24 +59,58 @@ pub fn decode(
         .into_iter()
         .zip(&gc.table_select)
     {
-        let root = lut_root(t);
-        let lb = linbits(t) as u32;
-        while line < region_end {
-            let mut r = *br;
-            let (x, y) = pair(&mut r, root, lb);
-            if r.pos() > end {
-                return zero_from(is, line);
+        if line >= region_end {
+            continue;
+        }
+        let (base, first) = lut_root(t);
+        if first == 0 {
+            if br.pos() > end {
+                return line;
             }
-            *br = r;
-            put(is, line, x);
-            put(is, line + 1, y);
-            line += 2;
+            if let Some(dst) = is.get_mut(line..region_end) {
+                dst.fill(0);
+            }
+            line = region_end;
+            continue;
+        }
+        let lut = LUT.get(base as usize..).unwrap_or(&[]);
+        let shift1 = 32 - first as u32;
+        let lb = linbits(t) as u32;
+        if let Some(dst) = is.get_mut(line..region_end) {
+            let (pairs, _) = dst.as_chunks_mut::<2>();
+            if lb == 0 {
+                for out in pairs {
+                    let mut r = *br;
+                    let (x, y) = pair_nolb(&mut r, lut, first as u32, shift1);
+                    if r.pos() > end {
+                        return line;
+                    }
+                    *br = r;
+                    out[0] = x;
+                    out[1] = y;
+                    line += 2;
+                }
+            } else {
+                for out in pairs {
+                    let mut r = *br;
+                    let (x, y) = pair_lb(&mut r, lut, first as u32, shift1, lb);
+                    if r.pos() > end {
+                        return line;
+                    }
+                    *br = r;
+                    out[0] = x;
+                    out[1] = y;
+                    line += 2;
+                }
+            }
         }
     }
-    let root = lut_root(if gc.count1table_select { 33 } else { 32 });
+    let (base, first) = lut_root(if gc.count1table_select { 33 } else { 32 });
+    let lut = LUT.get(base as usize..).unwrap_or(&[]);
+    let shift1 = 32 - first as u32;
     while line < 576 && br.pos() < end {
         let mut r = *br;
-        let q = quad(&mut r, root);
+        let q = quad(&mut r, lut, first as u32, shift1);
         if r.pos() > end {
             break;
         }
@@ -69,7 +120,7 @@ pub fn decode(
         }
         line += 4;
     }
-    zero_from(is, line.min(576))
+    line.min(576)
 }
 
 /// (LUT base, first-level bits) of table `t`; tables without codewords (0, 4, 14) have 0 bits.
@@ -77,58 +128,132 @@ fn lut_root(t: u8) -> (u16, u8) {
     LUT_ROOT.get(t as usize).copied().unwrap_or((0, 0))
 }
 
-/// One codeword: the leaf value (x << 4 | y, or vwxy for count1).
+/// One codeword from a pre-loaded 32-bit MSB-aligned window `w` (max codeword length is 19 bits),
+/// with level 1 peeled for the ~85-90% single-level hit fast path.
 #[inline(always)]
-fn symbol(r: &mut WordReader, (base, first): (u16, u8)) -> u8 {
-    let base = base as usize;
-    let mut bits = first as u32;
-    let mut at = base;
-    for _ in 0..LUT_LEVELS {
-        let Some(&e) = LUT.get(at + r.peek(bits) as usize) else {
-            break;
-        };
-        if e & LEAF != 0 {
-            r.skip(((e >> 8) & 15) as usize);
-            return e as u8;
-        }
-        r.skip(bits as usize);
-        bits = ((e >> 12) & 7) as u32 + 1;
-        at = base + (e & 0x0FFF) as usize;
+fn symbol_w(w: &mut u32, lut: &[u16], first: u32, shift1: u32) -> (u8, usize) {
+    let Some(&e) = lut.get(w.wrapping_shr(shift1) as usize) else {
+        return (0, 0);
+    };
+    if e & LEAF != 0 {
+        let len = ((e >> 8) & 15) as u32;
+        *w = w.wrapping_shl(len);
+        return (e as u8, len as usize);
     }
-    0 // unreachable with the generated LUT
+    symbol_w_deep(w, lut, first, e)
 }
 
-/// One big_values pair: codeword, then for x and then y the linbits (if 15) and sign (if not 0).
-fn pair(r: &mut WordReader, root: (u16, u8), linbits: u32) -> (i32, i32) {
-    if root.1 == 0 {
-        return (0, 0);
+/// Level 2+ LUT walk for codewords longer than `first` bits.
+#[inline(always)]
+fn symbol_w_deep(w: &mut u32, lut: &[u16], first: u32, mut e: u16) -> (u8, usize) {
+    *w = w.wrapping_shl(first);
+    let mut used = first as usize;
+    for _ in 1..LUT_LEVELS {
+        let bits = ((e >> 12) & 7) as u32 + 1;
+        let at = (e & 0x0FFF) as usize;
+        let Some(&next) = lut.get(at + (*w >> (32 - bits)) as usize) else {
+            break;
+        };
+        if next & LEAF != 0 {
+            let len = ((next >> 8) & 15) as u32;
+            *w = w.wrapping_shl(len);
+            return (next as u8, used + len as usize);
+        }
+        *w = w.wrapping_shl(bits);
+        used += bits as usize;
+        e = next;
     }
-    let v = symbol(r, root);
-    let x = value(r, (v >> 4) as u32, linbits);
-    let y = value(r, (v & 15) as u32, linbits);
+    (0, used) // unreachable with the generated LUT
+}
+
+/// One big_values pair for a table with `linbits == 0`: codeword + up to 2 sign bits (<= 21 bits),
+/// always served from one 32-bit window load.
+#[inline(always)]
+fn pair_nolb(r: &mut WordReader, lut: &[u16], first: u32, shift1: u32) -> (i32, i32) {
+    let mut w = r.peek32();
+    let (v, mut used) = symbol_w(&mut w, lut, first, shift1);
+    let x = (v >> 4) as i32;
+    let y = (v & 15) as i32;
+    let x = if x != 0 {
+        let neg = (w as i32) < 0;
+        w <<= 1;
+        used += 1;
+        if neg { -x } else { x }
+    } else {
+        0
+    };
+    let y = if y != 0 {
+        let neg = (w as i32) < 0;
+        used += 1;
+        if neg { -y } else { y }
+    } else {
+        0
+    };
+    r.skip(used);
     (x, y)
 }
 
-fn value(r: &mut WordReader, mut v: u32, linbits: u32) -> i32 {
-    if v == 15 && linbits != 0 {
-        v += r.read(linbits);
-    }
-    if v != 0 && r.read(1) != 0 {
-        -(v as i32)
+/// One big_values pair for a table with `linbits != 0`: loads one 32-bit window for the codeword
+/// + signs, only reloading on the `v == 15` escape.
+#[inline(always)]
+fn pair_lb(
+    r: &mut WordReader,
+    lut: &[u16],
+    first: u32,
+    shift1: u32,
+    linbits: u32,
+) -> (i32, i32) {
+    let mut w = r.peek32();
+    let (v, mut used) = symbol_w(&mut w, lut, first, shift1);
+    let mut x = (v >> 4) as u32;
+    let mut y = (v & 15) as u32;
+    let x = if x == 15 {
+        r.skip(used);
+        x += r.read(linbits);
+        let neg = r.read(1) != 0;
+        w = r.peek32();
+        used = 0;
+        if neg { -(x as i32) } else { x as i32 }
+    } else if x != 0 {
+        let neg = (w as i32) < 0;
+        w <<= 1;
+        used += 1;
+        if neg { -(x as i32) } else { x as i32 }
     } else {
-        v as i32
-    }
+        0
+    };
+    let y = if y == 15 {
+        r.skip(used);
+        y += r.read(linbits);
+        let neg = r.read(1) != 0;
+        used = 0;
+        if neg { -(y as i32) } else { y as i32 }
+    } else if y != 0 {
+        let neg = (w as i32) < 0;
+        used += 1;
+        if neg { -(y as i32) } else { y as i32 }
+    } else {
+        0
+    };
+    r.skip(used);
+    (x, y)
 }
 
-/// One count1 quad: codeword, then a sign bit for each non-zero value of v, w, x, y.
-fn quad(r: &mut WordReader, root: (u16, u8)) -> [i32; 4] {
-    let vwxy = symbol(r, root);
+/// One count1 quad: codeword (<= 6 bits) + up to 4 sign bits = <= 10 bits, always served from
+/// one 32-bit window load.
+#[inline(always)]
+fn quad(r: &mut WordReader, lut: &[u16], first: u32, shift1: u32) -> [i32; 4] {
+    let mut w = r.peek32();
+    let (vwxy, mut used) = symbol_w(&mut w, lut, first, shift1);
     let mut q = [0; 4];
     for (k, out) in q.iter_mut().enumerate() {
         if vwxy & (8 >> k) != 0 {
-            *out = if r.read(1) != 0 { -1 } else { 1 };
+            *out = if (w as i32) < 0 { -1 } else { 1 };
+            w <<= 1;
+            used += 1;
         }
     }
+    r.skip(used);
     q
 }
 
