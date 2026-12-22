@@ -36,21 +36,38 @@ unit, worst-case load not reported — see below).
   (943 frame + 1,235 stream minimized files). WSL fuzz clone:
   `~/mp3nav-rs-fuzz` (corpus, artifacts, logs; target/ was mostly cleaned).
 
-## Verified state (gates run 8, 2026-12-15: plan 5 workstream 9 in)
+## Verified state (gates run 9, 2026-12-22: safe-Rust speed/size pass at `d85f3eb`)
 
-- **ARM GATES PASS** (run 8, `target/arm/gates_run8.log`): T3 16.13, T4 19.32,
-  T5 23.11 M instr/s (interim gates 23.8/28.2/33.8; final targets
-  11.9/14.1/16.9 = Helix). T7 stack peaks 1,720 B (O3) / 1,844 B (`-s`) vs
-  interim 2,048 / final 1,024. T8 reported: frame 52,980 B, stream 68,511 B
-  (68,743 B on branch `ha-pack-fixes`)
-  vs final 40,960. T6 state 22,440 B ≤ 24,576. T1/T2 precision: worst RMS
-  0.2900 LSB, max 1 — at the Annex A floor (minimp3-class).
-- Estimated cycles (ARM1176 timings, no cache misses, never measured on the
-  unit): 243.9M for 10 s at 128k, 291.3M at 320k; before workstream 9 269.8M
-  and 317.2M.
-- Host gates: `cargo test --locked --workspace` (211), `tools/precision.py`,
+- **ARM GATES PASS** (run 9, `target/arm/gates_run9.log`): T3 15.10 (stream
+  15.40), T4 17.28 (stream 17.67), T5 21.45 M instr/s (interim gates
+  23.8/28.2/33.8; final targets 11.9/14.1/16.9 = Helix; run 8 was
+  16.13/19.32/23.11). Size build (`-s`): 23.56 / 26.13 M instr/s (was
+  26.62 / 30.99). T7 stack peaks: frame 1,840 B (O3) / 1,820 B (`-s`),
+  stream seek 1,880 B (onstack private 1,888 B) / 1,892 B (onstack private
+  1,908 B) vs interim 2,048 / final 1,024. T8 reported (`-s`): frame 52,236 B,
+  stream 67,999 B (was 52,980 / 68,743 B) vs final 40,960. O3 size: frame
+  67,920 B (text 55,172, rodata 12,748; was 72,148 B), stream 89,543 B (was
+  93,495 B). T6 state 22,440 B ≤ 24,576. T1/T2 precision: worst RMS
+  0.2900 LSB (L3) / 0.2907 LSB (L12), max 0.74 / 0.82 LSB — at the Annex A
+  floor (minimp3-class).
+- Safe-Rust optimizations in `d85f3eb` (`#![forbid(unsafe_code)]`, panic-free
+  ARM link):
+  - `requant`: 3-step `u64` Newton-Raphson inverse cube root (`mant43_fast`,
+    ≤ 7 ULPs across `256..=8206`, replaces `u128` bit-by-bit loop); band-hoisted
+    `POW2_QUARTER`/`k_base`/`|v| == 1` and `11..=31` `k_base` fast loop.
+  - `huffman`/`bits`/`decoder`: `WordReader::peek32` 32-bit window for
+    `pair_nolb`/`pair_lb`/`quad`, outlined `decode_no_zero` (skips redundant
+    tail zeroing for `Decoder`), region-sliced `LUT` and peeled level-1 `symbol_w`.
+  - `hybrid`: 18-point DCT-IV via 9 planar pre-rotations (reusing `WIN[NORMAL]`)
+    + two 14-multiply real 9-point DCT-IIs (`dct2_9` out of line, 64 mults vs
+    96, proven L1 norm 11.76 < 16); `smlal`-friendly outlined `alias`;
+    `v ^ (v >> 31)` `fast_magnitude` + `active_long` skip; unrolled odd
+    `long_out` and specialized `silent_subband`.
+  - `synth`: outlined `window_sum_cold_taps` for `out_0`/`out_16` so LLVM emits
+    `smlawb`/`smlawt` instead of constant-folded `umull` sequences.
+- Host gates: `cargo test --locked --workspace` (212), `tools/precision.py`,
   `tools/stream_checks.py`, `tools/work_checks.py`, `tools/malformed_checks.py`
-  all PASS.
+  (8,189 files) all PASS.
 - After workstream 9, the fuzz corpus and the junk set through `check_files`
   with overflow checks on: 8,002 checks, 0 failures. The ARM replay (over 4 h)
   has not been repeated on it, nor any fuzzing.
@@ -83,6 +100,10 @@ unit, worst-case load not reported — see below).
   for that is built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with
   the `release` profile; it fits because the Layer I/II code is compiled for
   size (`optimize(size)`, nightly, ARM only).
+- **Fresh unit blob built from `d85f3eb` (2026-12-22):**
+  `target/fw/blob_d85f3eb/mp3_blob.bin` (69,384 B, `blob_end 0x013bd968`,
+  9,624 B headroom below `0x013BFF00`, `BLOB OK (8 checks)`, down 4,208 B from
+  v45U's 73,592 B); not yet flashed onto the unit.
 - **On the unit:** firmware v45U, with the decoder at `a435140` (blob 73,592 B),
   confirmed by the hash of the file on the card. User report 2026-12-16:
   "mp3nav-rs seems to work great!". v45U keeps the v45T fix in the firmware's
