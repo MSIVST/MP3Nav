@@ -102,6 +102,7 @@ const SF_BYTES: usize = 32;
 const _: () = assert!(36 * 5 + 7 <= 8 * SF_BYTES);
 
 impl Decoder {
+    #[optimize(size)]
     pub fn new() -> Self {
         Decoder {
             reservoir: Reservoir::new(),
@@ -127,6 +128,7 @@ impl Decoder {
 
     /// Drop the reservoir and the filter state (seek or stream change); the next frames that
     /// reference earlier main data are `Bad`.
+    #[optimize(size)]
     pub fn reset(&mut self) {
         self.reservoir.reset();
         self.overlap.as_flattened_mut().as_flattened_mut().fill(0);
@@ -137,6 +139,7 @@ impl Decoder {
 
     /// Drops only the bit reservoir (the stream layer calls it when it skips non-zero junk or an
     /// incompatible frame); the filter state stays.
+    #[optimize(size)]
     pub fn drop_reservoir(&mut self) {
         self.reservoir.reset();
     }
@@ -250,20 +253,42 @@ impl Decoder {
                 break;
             };
             let stop = *start + gc.part2_3_length as usize;
-            let (s, at) = read_bounded(data, *start, stop, |r| {
-                if h.is_lsf() {
-                    scalefactors::read_lsf(r, gc, ch == 1 && intensity)
-                } else {
-                    scalefactors::read_mpeg1(r, gc, scfsi, gr, sf_ch)
-                }
-            });
-            *sf_ch = s;
-            let mut br = WordReader::at(&xr[1], at - 8 * first);
-            *end_ch = huffman::decode_no_zero(&mut br, stop - 8 * first, gc, h, work);
+            let stop_rel = stop - 8 * first;
+            let mut br = WordReader::at(&xr[1], *start - 8 * first);
+            if h.is_lsf() {
+                let at = read_lsf_bounded(data, *start, stop, gc, ch == 1 && intensity, sf_ch);
+                br = WordReader::at(&xr[1], at - 8 * first);
+            } else {
+                scalefactors::read_mpeg1_into(&mut br, stop_rel, gc, scfsi, gr, sf_ch);
+            }
+            *end_ch = huffman::decode_no_zero(&mut br, stop_rel, gc, h, work);
             if let Some(xr_ch) = xr.get_mut(ch) {
-                requant::requantize(work, *end_ch, gc, sf_ch, h, xr_ch);
+                requant::requantize_from_huffman(work, *end_ch, gc, sf_ch, h, xr_ch);
             }
             *start = stop;
+        }
+        // Zero only what stereo and hybrid can read: short/mixed blocks gather up to 576, while
+        // long blocks only touch lines up to the last active subband (`18 * active_long >= limit`).
+        let joint = nch == 2 && h.mode == Mode::JointStereo;
+        let joint_limit = end[0].max(end[1]).min(576);
+        for ch in 0..nch {
+            let (Some(gc), Some(xr_ch), Some(&end_ch)) =
+                (gcs.get(ch), xr.get_mut(ch), end.get(ch))
+            else {
+                break;
+            };
+            let short = gc.window_switching && gc.block_type == 2;
+            let limit = if joint { joint_limit } else { end_ch.min(576) };
+            let zero_to = if short {
+                576
+            } else if limit == 0 {
+                0
+            } else {
+                (((limit + 7) / 18 + 1) * 18).min(576)
+            };
+            if let Some(tail) = xr_ch.get_mut(end_ch.min(576)..zero_to) {
+                tail.fill(0);
+            }
         }
         end
     }
@@ -350,10 +375,18 @@ impl Decoder {
                 let Ok(out) = <&mut [[i32; 32]; 18]>::try_from(slots) else {
                     return Err(DecodeError::Bad);
                 };
-                hybrid::hybrid(xr_ch, gc, h, ov, out);
-                for (t, s) in out.iter().enumerate() {
-                    if let Some(p) = pcm.get_mut((gr * 576 + t * 32) * nch + ch..) {
+                let limit = if nch == 2 && h.mode == Mode::JointStereo {
+                    end[0].max(end[1])
+                } else {
+                    end[ch]
+                }
+                .min(576);
+                hybrid::hybrid_bounded(xr_ch, limit, gc, h, ov, out);
+                if let Some(mut p) = pcm.get_mut(gr * 576 * nch + ch..) {
+                    let step = 32 * nch;
+                    for s in out.iter() {
                         syn.slot(s, p, nch);
+                        p = p.get_mut(step..).unwrap_or(&mut []);
                     }
                 }
             }
@@ -373,7 +406,7 @@ impl Decoder {
     /// Not inlined, so that its frame stays out of the Layer III path's (SPEC T7; see
     /// `Synth::slot`).
     #[inline(never)]
-    #[cfg_attr(target_arch = "arm", optimize(size))]
+    #[optimize(size)]
     fn frame_l12(
         &mut self,
         frame: &[u8],
@@ -422,6 +455,7 @@ impl Decoder {
 }
 
 /// The description of a decoded frame with header `h`.
+#[optimize(size)]
 fn frame_info(h: &Header, crc_ok: Option<bool>) -> FrameInfo {
     FrameInfo {
         channels: h.channels() as u8,
@@ -447,6 +481,24 @@ impl Default for Decoder {
     }
 }
 
+/// Out-of-line LSF scalefactor wrapper keeping `read_bounded`'s 32-byte buffer out of
+/// `decode_channels`.
+#[inline(never)]
+#[optimize(size)]
+fn read_lsf_bounded(
+    data: &[u8],
+    start: usize,
+    stop: usize,
+    gc: &sideinfo::GranuleChannel,
+    intensity_right: bool,
+    sf: &mut Scalefactors,
+) -> usize {
+    read_bounded(data, start, stop, |r| {
+        scalefactors::read_lsf_into(r, gc, intensity_right, sf);
+    })
+    .1
+}
+
 /// Runs `read` (a scalefactor read) on the bits of `data` from `start`, as if every bit from
 /// `stop` (where the granule's `part2_3_length` ends) on were 0, so that reads stop there
 /// (SPEC 7). Returns its result and the bit position after the read, at most `stop`.
@@ -459,8 +511,9 @@ fn read_bounded<T>(
     let first = start / 8;
     let mut buf = [0u8; SF_BYTES];
     let src = data.get(first..).unwrap_or(&[]);
-    let n = src.len().min(SF_BYTES);
-    buf[..n].copy_from_slice(&src[..n]);
+    for (d, &s) in buf.iter_mut().zip(src) {
+        *d = s;
+    }
     // Clear the bits from `stop` on (MSB first): `keep` bits of byte i stay.
     let limit = stop - 8 * first;
     for (i, b) in buf.iter_mut().enumerate() {

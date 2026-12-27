@@ -58,6 +58,7 @@ const DCT_INPUT_BITS: u32 = 27;
 
 impl Synth {
     /// A freshly reset synthesis (all zero).
+    #[optimize(size)]
     pub const fn new() -> Self {
         Synth {
             x: [[0; 32]; 32],
@@ -66,6 +67,7 @@ impl Synth {
     }
 
     /// Clear the history: the next slots start from silence.
+    #[optimize(size)]
     pub fn reset(&mut self) {
         self.x.as_flattened_mut().fill(0);
         self.pos = 0;
@@ -86,13 +88,18 @@ impl Synth {
         match stride {
             1 => self.slot_into::<1>(s, pcm),
             2 => self.slot_into::<2>(s, pcm),
-            _ => {
-                let mut out = [0i16; 32];
-                self.slot_into::<1>(s, &mut out);
-                for (p, &v) in pcm.iter_mut().step_by(stride).zip(&out) {
-                    *p = v;
-                }
-            }
+            _ => self.slot_strided(s, pcm, stride),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[optimize(size)]
+    fn slot_strided(&mut self, s: &[i32; 32], pcm: &mut [i16], stride: usize) {
+        let mut out = [0i16; 32];
+        self.slot_into::<1>(s, &mut out);
+        for (p, &v) in pcm.iter_mut().step_by(stride).zip(&out) {
+            *p = v;
         }
     }
 
@@ -113,11 +120,7 @@ impl Synth {
         let pos = (self.pos.wrapping_sub(1) & 15) as usize;
         self.pos = pos as u32;
         let (new, copy) = self.x.split_at_mut(16);
-        dct32(s, &mut new[pos]);
-        // Q24 to Q22. On its own: merged into the copy it costs 1.7% more estimated cycles.
-        for x in &mut new[pos] {
-            *x = x.saturating_add(2) >> 2;
-        }
+        dct32_q22(s, &mut new[pos]);
         copy_row(&mut copy[pos], &new[pos]);
         // Pairs of slots (2m old, 2m + 1 old); there are always 8.
         let (ages, _) = self.x[pos..pos + 16].as_chunks::<2>();
@@ -233,26 +236,309 @@ fn to_pcm(acc: i32) -> i16 {
     ((acc + 64) >> 7).clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
-/// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated.
-fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
-    // v ^ (v >> 31) is v, or -v - 1 for v < 0. The OR has the top bit of the largest: it is below
-    // 2^n exactly when every v lies in -2^n..2^n.
-    let m = s.iter().fold(0, |m, &v| m | (v ^ (v >> 31)) as u32);
+#[inline(always)]
+fn scale_in(v: i32, sh1: u32) -> i32 {
+    ((v >> sh1) + 1) >> 1
+}
+
+/// `scale_in(v, 1)` for the unshifted fast path (`|v| < 2^27`).
+#[inline(always)]
+fn scale_in_0(v: i32) -> i32 {
+    (v + 2) >> 2
+}
+
+#[inline(always)]
+fn q22(v: i32) -> i32 {
+    v.saturating_add(2) >> 2
+}
+
+/// `q22(v)` for the unshifted fast path (`|v| <= 2^30 + rounding`).
+#[inline(always)]
+fn q22_fast(v: i32) -> i32 {
+    v.wrapping_add(2) >> 2
+}
+
+/// Straight-line OR of `v ^ (v >> 31)` across all 32 inputs. Out of line so `s` does not stay
+/// live and spill inside `dct32_q22`.
+#[inline(never)]
+fn scan_mag32(s: &[i32; 32]) -> u32 {
+    macro_rules! mag4 {
+        ($i:expr) => {{
+            let (a, b, c, d) = (s[$i], s[$i + 1], s[$i + 2], s[$i + 3]);
+            (a ^ (a >> 31)) as u32
+                | (b ^ (b >> 31)) as u32
+                | (c ^ (c >> 31)) as u32
+                | (d ^ (d >> 31)) as u32
+        }};
+    }
+    mag4!(0) | mag4!(4) | mag4!(8) | mag4!(12) | mag4!(16) | mag4!(20) | mag4!(24) | mag4!(28)
+}
+
+/// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 directly to `x` in Q22 (Q24 rounded
+/// halves up and shifted right by 2), saturated.
+fn dct32_q22(s: &[i32; 32], x: &mut [i32; 32]) {
+    let m = scan_mag32(s);
     if m == 0 {
-        // Every v is 0 or -1, which rounds to 0 in Q24. An all-zero slot's DCT is zero (plan 5):
-        // skip the graph; the window sums over the older history in `slot_unrounded` are
-        // unaffected.
+        *x = [0; 32];
+        return;
+    }
+    if m >= (1 << DCT_INPUT_BITS) {
+        dct32_q22_shifted(s, x, m);
+        return;
+    }
+    let (mut g2, mut h2, mut h) = ([0i32; 8], [0i32; 8], [0i32; 16]);
+    macro_rules! gh0 {
+        ($k:expr) => {{
+            let a = scale_in_0(s[$k]);
+            let b = scale_in_0(s[31 - $k]);
+            let gk = a + b;
+            h[$k] = a - b;
+            let c = scale_in_0(s[15 - $k]);
+            let d = scale_in_0(s[16 + $k]);
+            let g15k = c + d;
+            h[15 - $k] = c - d;
+            g2[$k] = gk + g15k;
+            h2[$k] = gk - g15k;
+        }};
+    }
+    gh0!(0);
+    gh0!(1);
+    gh0!(2);
+    gh0!(3);
+    gh0!(4);
+    gh0!(5);
+    gh0!(6);
+    gh0!(7);
+    dct2_16_q22(&g2, &h2, x);
+    let eo = dct4_16_pre(&h);
+    dct4_16_post(&eo, x);
+}
+
+#[cold]
+#[inline(never)]
+#[optimize(size)]
+fn dct32_q22_shifted(s: &[i32; 32], x: &mut [i32; 32], m: u32) {
+    let bits = 32 - m.leading_zeros();
+    let shift = bits.saturating_sub(DCT_INPUT_BITS);
+    let sh1 = shift + 1;
+    let (mut g, mut h) = ([0i32; 16], [0i32; 16]);
+    let (lo, hi) = s.split_at(16);
+    for (((gk, hk), &ak), &bk) in g
+        .iter_mut()
+        .zip(h.iter_mut())
+        .zip(lo.iter())
+        .zip(hi.iter().rev())
+    {
+        let a = scale_in(ak, sh1);
+        let b = scale_in(bk, sh1);
+        *gk = a + b;
+        *hk = a - b;
+    }
+    // Even outputs: DCT-II-16 of g stored at x[2*idx].
+    let (mut g2, mut h2) = ([0i32; 8], [0i32; 8]);
+    let (glo, ghi) = g.split_at(8);
+    for (((gk, hk), &ak), &bk) in g2
+        .iter_mut()
+        .zip(h2.iter_mut())
+        .zip(glo.iter())
+        .zip(ghi.iter().rev())
+    {
+        *gk = ak + bk;
+        *hk = ak - bk;
+    }
+    let e2 = dct2_8(&g2);
+    for (k, &v) in e2.iter().enumerate() {
+        if let Some(o) = x.get_mut(4 * k) {
+            *o = v;
+        }
+    }
+    let mut z8 = [(h2[0], h2[7]); 4];
+    for (k, r) in PRE8.iter().enumerate() {
+        let j = (2 * k + 2).min(7);
+        z8[k + 1] = i32::rot(h2[j], h2[7 - j], *r);
+    }
+    dft4(&mut z8);
+    for (m, (&(zr, zi), r)) in z8.iter().zip(POST8.iter()).enumerate() {
+        let (rm, im) = i32::rot(zr, zi, *r);
+        if let Some(o) = x.get_mut(8 * m + 2) {
+            *o = rm;
+        }
+        if let Some(o) = x.get_mut(30 - 8 * m) {
+            *o = -im;
+        }
+    }
+    // Odd outputs: DCT-IV-16 of h stored at x[2*idx + 1].
+    let mut e = [(h[0], h[15]); 4];
+    for k in 0..3 {
+        let j = 4 * (k + 1);
+        e[k + 1] = i32::rot(h[j], h[15 - j], PRE16[2 * k + 1]);
+    }
+    let mut o = [(0, 0); 4];
+    for k in 0..4 {
+        let j = 4 * k + 2;
+        o[k] = i32::rot(h[j], h[15 - j], PRE16[2 * k]);
+    }
+    dft4(&mut e);
+    dft4(&mut o);
+    for k in 0..4 {
+        let ok = match k {
+            0 => o[0],
+            1 => {
+                let (a, b) = o[1];
+                ((a + b).mul_sqrt1_2(), (b - a).mul_sqrt1_2())
+            }
+            2 => {
+                let (a, b) = o[2];
+                (b, -a)
+            }
+            _ => {
+                let (a, b) = o[3];
+                ((b - a).mul_sqrt1_2(), -(a + b).mul_sqrt1_2())
+            }
+        };
+        let (rk, ik) = i32::rot(e[k].0 + ok.0, e[k].1 + ok.1, POST16[k]);
+        if let Some(out) = x.get_mut(4 * k + 1) {
+            *out = rk;
+        }
+        if let Some(out) = x.get_mut(31 - 4 * k) {
+            *out = -ik;
+        }
+        let (rk4, ik4) = i32::rot(e[k].0 - ok.0, e[k].1 - ok.1, POST16[k + 4]);
+        if let Some(out) = x.get_mut(4 * (k + 4) + 1) {
+            *out = rk4;
+        }
+        if let Some(out) = x.get_mut(31 - 4 * (k + 4)) {
+            *out = -ik4;
+        }
+    }
+    saturate_shifted_q22(x, shift);
+}
+
+/// Even outputs of the unshifted Q22 DCT-32: DCT-II-16 from pre-split `g` (even-even) and
+/// `h` (even-odd) written directly to `out[2 * idx]`. Splitting `g`/`h` in `dct32_q22` lets
+/// `dct2_8` finish `out[0,4,...,28]` before `h` is even loaded, avoiding 16 input spills.
+#[inline(never)]
+fn dct2_16_q22(g: &[i32; 8], h: &[i32; 8], out: &mut [i32; 32]) {
+    let e = dct2_8(g);
+    out[0] = q22_fast(e[0]);
+    out[4] = q22_fast(e[1]);
+    out[8] = q22_fast(e[2]);
+    out[12] = q22_fast(e[3]);
+    out[16] = q22_fast(e[4]);
+    out[20] = q22_fast(e[5]);
+    out[24] = q22_fast(e[6]);
+    out[28] = q22_fast(e[7]);
+    let mut z = [
+        (h[0], h[7]),
+        i32::rot(h[2], h[5], PRE8[0]),
+        i32::rot(h[4], h[3], PRE8[1]),
+        i32::rot(h[6], h[1], PRE8[2]),
+    ];
+    dft4(&mut z);
+    let (r0, i0) = i32::rot(z[0].0, z[0].1, POST8[0]);
+    out[2] = q22_fast(r0);
+    out[30] = q22_fast(-i0);
+    let (r1, i1) = i32::rot(z[1].0, z[1].1, POST8[1]);
+    out[10] = q22_fast(r1);
+    out[22] = q22_fast(-i1);
+    let (r2, i2) = i32::rot(z[2].0, z[2].1, POST8[2]);
+    out[18] = q22_fast(r2);
+    out[14] = q22_fast(-i2);
+    let (r3, i3) = i32::rot(z[3].0, z[3].1, POST8[3]);
+    out[26] = q22_fast(r3);
+    out[6] = q22_fast(-i3);
+}
+
+/// First half of DCT-IV-16: pre-rotations, split radix-2 4-point DFTs, and W8 twiddles.
+/// Writing `eo[0..4]` before building `o` lets each half stay mostly in registers without
+/// spilling all 16 inputs of `h`.
+#[inline(never)]
+fn dct4_16_pre(h: &[i32; 16]) -> [Cx<i32>; 8] {
+    let mut eo = [(0, 0); 8];
+    let mut e = [
+        (h[0], h[15]),
+        i32::rot(h[4], h[11], PRE16[1]),
+        i32::rot(h[8], h[7], PRE16[3]),
+        i32::rot(h[12], h[3], PRE16[5]),
+    ];
+    dft4(&mut e);
+    eo[0] = e[0];
+    eo[1] = e[1];
+    eo[2] = e[2];
+    eo[3] = e[3];
+    let mut o = [
+        i32::rot(h[2], h[13], PRE16[0]),
+        i32::rot(h[6], h[9], PRE16[2]),
+        i32::rot(h[10], h[5], PRE16[4]),
+        i32::rot(h[14], h[1], PRE16[6]),
+    ];
+    dft4(&mut o);
+    eo[4] = o[0];
+    let (a, b) = o[1];
+    eo[5] = ((a + b).mul_sqrt1_2(), (b - a).mul_sqrt1_2());
+    let (a, b) = o[2];
+    eo[6] = (b, -a);
+    let (a, b) = o[3];
+    eo[7] = ((b - a).mul_sqrt1_2(), -(a + b).mul_sqrt1_2());
+    eo
+}
+
+/// Second half of DCT-IV-16: radix-2 combine + post-rotations written directly to odd Q22 outputs.
+#[inline(never)]
+fn dct4_16_post(eo: &[Cx<i32>; 8], out: &mut [i32; 32]) {
+    macro_rules! emit_pair {
+        ($k:expr) => {{
+            let (ek, ok) = (eo[$k], eo[$k + 4]);
+            let (rk, ik) = i32::rot(ek.0 + ok.0, ek.1 + ok.1, POST16[$k]);
+            out[4 * $k + 1] = q22_fast(rk);
+            out[31 - 4 * $k] = q22_fast(-ik);
+            let (rk4, ik4) = i32::rot(ek.0 - ok.0, ek.1 - ok.1, POST16[$k + 4]);
+            out[4 * ($k + 4) + 1] = q22_fast(rk4);
+            out[31 - 4 * ($k + 4)] = q22_fast(-ik4);
+        }};
+    }
+    emit_pair!(0);
+    emit_pair!(1);
+    emit_pair!(2);
+    emit_pair!(3);
+}
+
+#[cold]
+#[inline(never)]
+#[optimize(size)]
+fn saturate_shifted_q22(x: &mut [i32; 32], shift: u32) {
+    for x in x.iter_mut() {
+        let v = ((*x as i64) << shift).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        *x = q22(v);
+    }
+}
+
+/// X_n = sum_k S_k cos(n (2k + 1) pi/64), n < 32: S in Q26 to `x` in Q24, saturated (tests).
+#[cfg(test)]
+fn dct32(s: &[i32; 32], x: &mut [i32; 32]) {
+    let m = scan_mag32(s);
+    if m == 0 {
         *x = [0; 32];
         return;
     }
     let bits = 32 - m.leading_zeros();
     let shift = bits.saturating_sub(DCT_INPUT_BITS);
-    // Q26 to Q24 >> shift, rounded (halves up): floor((floor(v / 2^(shift + 1)) + 1) / 2).
-    *x = dct2_32(&s.map(|v| ((v >> (shift + 1)) + 1) >> 1));
+    let sh1 = shift + 1;
+    let g: [i32; 16] = core::array::from_fn(|k| scale_in(s[k], sh1) + scale_in(s[31 - k], sh1));
+    let h: [i32; 16] = core::array::from_fn(|k| scale_in(s[k], sh1) - scale_in(s[31 - k], sh1));
+    dct2_32_from_gh(&g, &h, x);
     if shift != 0 {
-        for x in x.iter_mut() {
-            *x = ((*x as i64) << shift).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        }
+        saturate_shifted(x, shift);
+    }
+}
+
+#[cfg(test)]
+#[cold]
+#[inline(never)]
+#[optimize(size)]
+fn saturate_shifted(x: &mut [i32; 32], shift: u32) {
+    for x in x.iter_mut() {
+        *x = ((*x as i64) << shift).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
     }
 }
 
@@ -268,7 +554,6 @@ fn copy_row(dst: &mut [i32; 32], src: &[i32; 32]) {
 /// Arithmetic of the DCT graph: `i32` in the decoder (Q24 values, Q31 constants, products by
 /// `mulh`); the tests run the same graph on linear forms.
 trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> {
-    const ZERO: Self;
     /// (a + ib) e^(-it) for r = [cos t, sin t] in Q31.
     fn rot(a: Self, b: Self, r: [i32; 2]) -> (Self, Self);
     /// self / sqrt(2).
@@ -276,7 +561,6 @@ trait Lane: Copy + Add<Output = Self> + Sub<Output = Self> + Neg<Output = Self> 
 }
 
 impl Lane for i32 {
-    const ZERO: i32 = 0;
     fn rot(a: i32, b: i32, [c, s]: [i32; 2]) -> (i32, i32) {
         (2 * (mulh(a, c) + mulh(b, s)), 2 * (mulh(b, c) - mulh(a, s)))
     }
@@ -288,84 +572,135 @@ impl Lane for i32 {
 /// A complex value (re, im).
 type Cx<L> = (L, L);
 
-/// (x_k + x_(N-1-k), x_k - x_(N-1-k)) for k < H = N/2.
-fn split<L: Lane, const N: usize, const H: usize>(x: &[L; N]) -> ([L; H], [L; H]) {
-    const { assert!(N == 2 * H) };
-    let (mut g, mut h) = ([L::ZERO; H], [L::ZERO; H]);
-    for k in 0..H {
-        g[k] = x[k] + x[N - 1 - k];
-        h[k] = x[k] - x[N - 1 - k];
-    }
-    (g, h)
+/// DCT-II X_n = sum_k x_k cos(pi n (2k + 1)/(2N)) of N = 32, 16, 8, 4, 2 points (module docs),
+/// written straight-line so `-s` emits no internal loops or scatter buffers (tests).
+#[cfg(test)]
+fn dct2_32_from_gh<L: Lane>(g: &[L; 16], h: &[L; 16], out: &mut [L; 32]) {
+    let e = dct2_16(g);
+    let mut z = [
+        (h[0], h[15]),
+        L::rot(h[2], h[13], PRE16[0]),
+        L::rot(h[4], h[11], PRE16[1]),
+        L::rot(h[6], h[9], PRE16[2]),
+        L::rot(h[8], h[7], PRE16[3]),
+        L::rot(h[10], h[5], PRE16[4]),
+        L::rot(h[12], h[3], PRE16[5]),
+        L::rot(h[14], h[1], PRE16[6]),
+    ];
+    dft8(&mut z);
+    let (r0, i0) = L::rot(z[0].0, z[0].1, POST16[0]);
+    let (r1, i1) = L::rot(z[1].0, z[1].1, POST16[1]);
+    let (r2, i2) = L::rot(z[2].0, z[2].1, POST16[2]);
+    let (r3, i3) = L::rot(z[3].0, z[3].1, POST16[3]);
+    let (r4, i4) = L::rot(z[4].0, z[4].1, POST16[4]);
+    let (r5, i5) = L::rot(z[5].0, z[5].1, POST16[5]);
+    let (r6, i6) = L::rot(z[6].0, z[6].1, POST16[6]);
+    let (r7, i7) = L::rot(z[7].0, z[7].1, POST16[7]);
+    out[0] = e[0];
+    out[1] = r0;
+    out[2] = e[1];
+    out[3] = -i7;
+    out[4] = e[2];
+    out[5] = r1;
+    out[6] = e[3];
+    out[7] = -i6;
+    out[8] = e[4];
+    out[9] = r2;
+    out[10] = e[5];
+    out[11] = -i5;
+    out[12] = e[6];
+    out[13] = r3;
+    out[14] = e[7];
+    out[15] = -i4;
+    out[16] = e[8];
+    out[17] = r4;
+    out[18] = e[9];
+    out[19] = -i3;
+    out[20] = e[10];
+    out[21] = r5;
+    out[22] = e[11];
+    out[23] = -i2;
+    out[24] = e[12];
+    out[25] = r6;
+    out[26] = e[13];
+    out[27] = -i1;
+    out[28] = e[14];
+    out[29] = r7;
+    out[30] = e[15];
+    out[31] = -i0;
 }
 
-/// [e_0, o_0, e_1, o_1, ...].
-fn interleave<L: Lane, const N: usize, const H: usize>(e: [L; H], o: [L; H]) -> [L; N] {
-    const { assert!(N == 2 * H) };
-    let mut x = [L::ZERO; N];
-    for p in 0..H {
-        x[2 * p] = e[p];
-        x[2 * p + 1] = o[p];
-    }
-    x
-}
-
-/// DCT-II X_n = sum_k x_k cos(pi n (2k + 1)/(2N)) of N = 32, 16, 8, 4, 2 points (module docs).
+#[cfg(test)]
 fn dct2_32<L: Lane>(x: &[L; 32]) -> [L; 32] {
-    let (g, h) = split(x);
-    interleave(dct2_16(&g), dct4(&h, &PRE16, &POST16, dft8))
+    let g: [L; 16] = core::array::from_fn(|k| x[k] + x[31 - k]);
+    let h: [L; 16] = core::array::from_fn(|k| x[k] - x[31 - k]);
+    let mut out = *x;
+    dct2_32_from_gh(&g, &h, &mut out);
+    out
 }
 
+#[cfg(test)]
 fn dct2_16<L: Lane>(x: &[L; 16]) -> [L; 16] {
-    let (g, h) = split(x);
-    interleave(dct2_8(&g), dct4(&h, &PRE8, &POST8, dft4))
+    let g = [
+        x[0] + x[15],
+        x[1] + x[14],
+        x[2] + x[13],
+        x[3] + x[12],
+        x[4] + x[11],
+        x[5] + x[10],
+        x[6] + x[9],
+        x[7] + x[8],
+    ];
+    let h = [
+        x[0] - x[15],
+        x[1] - x[14],
+        x[2] - x[13],
+        x[3] - x[12],
+        x[4] - x[11],
+        x[5] - x[10],
+        x[6] - x[9],
+        x[7] - x[8],
+    ];
+    let e = dct2_8(&g);
+    let mut z = [
+        (h[0], h[7]),
+        L::rot(h[2], h[5], PRE8[0]),
+        L::rot(h[4], h[3], PRE8[1]),
+        L::rot(h[6], h[1], PRE8[2]),
+    ];
+    dft4(&mut z);
+    let (r0, i0) = L::rot(z[0].0, z[0].1, POST8[0]);
+    let (r1, i1) = L::rot(z[1].0, z[1].1, POST8[1]);
+    let (r2, i2) = L::rot(z[2].0, z[2].1, POST8[2]);
+    let (r3, i3) = L::rot(z[3].0, z[3].1, POST8[3]);
+    [
+        e[0], r0, e[1], -i3, e[2], r1, e[3], -i2, e[4], r2, e[5], -i1, e[6], r3, e[7], -i0,
+    ]
 }
 
+#[inline(always)]
 fn dct2_8<L: Lane>(x: &[L; 8]) -> [L; 8] {
-    let (g, h) = split(x);
-    interleave(dct2_4(&g), dct4(&h, &PRE4, &POST4, dft2))
+    let [x0, x1, x2, x3, x4, x5, x6, x7] = *x;
+    let [e0, e1, e2, e3] = dct2_4(&[x0 + x7, x1 + x6, x2 + x5, x3 + x4]);
+    let (u0, u1, u2, u3) = (x0 - x7, x1 - x6, x2 - x5, x3 - x4);
+    let a = (u0, u3);
+    let b = L::rot(u2, u1, PRE4[0]);
+    let (p0, p1) = L::rot(a.0 + b.0, a.1 + b.1, POST4[0]);
+    let (q0, q1) = L::rot(a.0 - b.0, a.1 - b.1, POST4[1]);
+    [e0, p0, e1, -q1, e2, q0, e3, -p1]
 }
 
+#[inline(always)]
 fn dct2_4<L: Lane>(x: &[L; 4]) -> [L; 4] {
-    let (g, h) = split(x);
-    interleave(dct2_2(&g), dct4(&h, &[], &POST2, |_: &mut [Cx<L>; 1]| {}))
+    let [x0, x1, x2, x3] = *x;
+    let [e0, e1] = dct2_2(&[x0 + x3, x1 + x2]);
+    let (o0, o1) = L::rot(x0 - x3, x1 - x2, POST2[0]);
+    [e0, o0, e1, -o1]
 }
 
+#[inline(always)]
 fn dct2_2<L: Lane>(x: &[L; 2]) -> [L; 2] {
     [x[0] + x[1], (x[0] - x[1]).mul_sqrt1_2()]
-}
-
-/// DCT-IV y_j = sum_k u_k cos(pi (2j + 1)(2k + 1)/(4N)) of N points through the complex
-/// H = N/2-point `dft`, with the pre-twiddles e^(-i pi n/N) of n = 1..H-1 in `pre` and the
-/// post-twiddles e^(-i pi (4m + 1)/(4N)) in `post` (module docs).
-fn dct4<L: Lane, const N: usize, const H: usize>(
-    u: &[L; N],
-    pre: &[[i32; 2]],
-    post: &[[i32; 2]; H],
-    dft: impl Fn(&mut [Cx<L>; H]),
-) -> [L; N] {
-    const { assert!(N == 2 * H) };
-    let mut z = [(L::ZERO, L::ZERO); H];
-    for (n, z) in z.iter_mut().enumerate() {
-        *z = (u[2 * n], u[N - 1 - 2 * n]);
-    }
-    for (z, &r) in z[1..].iter_mut().zip(pre) {
-        *z = L::rot(z.0, z.1, r);
-    }
-    dft(&mut z);
-    let mut y = [L::ZERO; N];
-    for (m, (&(re, im), &r)) in z.iter().zip(post).enumerate() {
-        let (yr, yi) = L::rot(re, im, r);
-        y[2 * m] = yr;
-        y[N - 1 - 2 * m] = -yi;
-    }
-    y
-}
-
-/// 2-point DFT.
-fn dft2<L: Lane>(z: &mut [Cx<L>; 2]) {
-    let [a, b] = *z;
-    *z = [(a.0 + b.0, a.1 + b.1), (a.0 - b.0, a.1 - b.1)];
 }
 
 /// 4-point DFT X_m = sum_n z_n e^(-2 pi i nm/4).
@@ -383,6 +718,7 @@ fn dft4<L: Lane>(z: &mut [Cx<L>; 4]) {
 }
 
 /// 8-point DFT: radix 2 over the 4-point DFTs of the even and the odd inputs.
+#[cfg(test)]
 fn dft8<L: Lane>(z: &mut [Cx<L>; 8]) {
     let mut e = [z[0], z[2], z[4], z[6]];
     let mut o = [z[1], z[3], z[5], z[7]];
@@ -395,10 +731,16 @@ fn dft8<L: Lane>(z: &mut [Cx<L>; 8]) {
     o[2] = (b, -a);
     let (a, b) = o[3];
     o[3] = ((b - a).mul_sqrt1_2(), -(a + b).mul_sqrt1_2());
-    for m in 0..4 {
-        z[m] = (e[m].0 + o[m].0, e[m].1 + o[m].1);
-        z[m + 4] = (e[m].0 - o[m].0, e[m].1 - o[m].1);
-    }
+    *z = [
+        (e[0].0 + o[0].0, e[0].1 + o[0].1),
+        (e[1].0 + o[1].0, e[1].1 + o[1].1),
+        (e[2].0 + o[2].0, e[2].1 + o[2].1),
+        (e[3].0 + o[3].0, e[3].1 + o[3].1),
+        (e[0].0 - o[0].0, e[0].1 - o[0].1),
+        (e[1].0 - o[1].0, e[1].1 - o[1].1),
+        (e[2].0 - o[2].0, e[2].1 - o[2].1),
+        (e[3].0 - o[3].0, e[3].1 - o[3].1),
+    ];
 }
 
 #[cfg(test)]
@@ -565,6 +907,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dct32_q22_bit_identical_to_dct32() {
+        let mut rng = Rng(0x9E37_79B9);
+        let check = |s: &[i32; 32]| {
+            let (mut ref_x, mut got) = ([0i32; 32], [0i32; 32]);
+            dct32(s, &mut ref_x);
+            dct32_q22(s, &mut got);
+            assert_eq!(got, ref_x.map(q22));
+        };
+        check(&[0; 32]);
+        check(&[i32::MAX; 32]);
+        check(&[i32::MIN; 32]);
+        check(&[-1; 32]);
+        check(&[(1 << DCT_INPUT_BITS) - 1; 32]);
+        check(&[-(1 << DCT_INPUT_BITS); 32]);
+        check(&[1 << DCT_INPUT_BITS; 32]);
+        for _ in 0..500 {
+            let s: [i32; 32] = from_fn(|_| rng.signed(1 << DCT_INPUT_BITS));
+            check(&s);
+        }
+        for _ in 0..200 {
+            let s: [i32; 32] = from_fn(|_| rng.signed(1 << 30));
+            check(&s);
+        }
+    }
+
     /// A linear form in the 32 DCT inputs; each one the graph makes has its L1 norm checked.
     #[derive(Clone, Copy)]
     struct Lin([f64; 32]);
@@ -606,7 +974,6 @@ mod tests {
     }
 
     impl Lane for Lin {
-        const ZERO: Lin = Lin([0.0; 32]);
         fn rot(a: Lin, b: Lin, [c, s]: [i32; 2]) -> (Lin, Lin) {
             let (c, s) = (q31(c), q31(s));
             let re = Lin::new(from_fn(|k| a.0[k] * c + b.0[k] * s));

@@ -1,7 +1,9 @@
-# Host toolchain (checklist section 0: 1.100.1, not 1.100.0). The ARM build pins its own
-# nightly in tools/arm/build_arm.py and invokes cargo +nightly explicitly, so it is unaffected;
-# no rust-version is declared because that nightly (1.98) predates the host stable.
+# Host toolchain: 1.101.0 stabilizes `#[optimize(size)]` / `#[optimize(speed)]` on functions.
+# The ARM build pins its own nightly (1.98.0-nightly 2026-06-23) in tools/arm/build_arm.py and
+# invokes cargo +nightly explicitly, where `#![cfg_attr(target_arch = "arm",
+# feature(optimize_attribute))]` enables the attribute. No rust-version is declared because that
+# nightly predates the host stable.
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]

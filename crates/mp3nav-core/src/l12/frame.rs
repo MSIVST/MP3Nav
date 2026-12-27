@@ -77,6 +77,7 @@ fn bound_of(h: &Header, limit: usize) -> usize {
     b.min(limit)
 }
 
+#[optimize(size)]
 fn quant_of(h: &Header, a: u32, sb: usize) -> Option<Quant> {
     if h.layer == Layer::I {
         layer1_quant(a)
@@ -89,7 +90,7 @@ fn quant_of(h: &Header, a: u32, sb: usize) -> Option<Quant> {
 /// `side` is cleared first. Any `frame` length is accepted: bits past the end read as 0 and make
 /// the frame `TooFewBits` unless the fields still fit.
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", optimize(size))]
+#[optimize(size)]
 pub fn parse(frame: &[u8], h: &Header, side: &mut Side) -> Result<Parsed, Invalid> {
     *side = Side::default();
     let l1 = match h.layer {
@@ -213,7 +214,7 @@ pub fn parse(frame: &[u8], h: &Header, side: &mut Side) -> Result<Parsed, Invali
 /// 3 for Layer II). Unallocated subbands are 0. Returns 0 and writes nothing when `g > 11`,
 /// `out.len() < 3 * h.channels()` or the header is Layer III.
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", optimize(size))]
+#[optimize(size)]
 pub fn granule(
     frame: &[u8],
     h: &Header,

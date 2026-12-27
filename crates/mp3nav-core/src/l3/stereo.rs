@@ -203,23 +203,35 @@ pub fn process(
         return;
     }
     let ms = h.mode_extension & 2 != 0;
-    let [left, right] = xr;
     // Lines from here on are 0 in both channels and stay 0 under every coding.
     let limit = end[0].max(end[1]).min(576);
     if h.mode_extension & 1 == 0 {
-        if ms {
-            mid_side(&mut left[..limit], &mut right[..limit]);
-        }
+        let scale = if ms { SQRT1_2 } else { -2 };
+        mid_side(xr, 0, limit, scale);
         return;
     }
+    process_intensity(h, gc_right, sf_right, xr, end, limit, ms);
+}
 
+#[inline(never)]
+#[optimize(size)]
+#[allow(clippy::too_many_arguments)]
+fn process_intensity(
+    h: &Header,
+    gc_right: &GranuleChannel,
+    sf_right: &Scalefactors,
+    xr: &mut [[i32; 576]; 2],
+    end: [usize; 2],
+    limit: usize,
+    ms: bool,
+) {
     // bound[w]: index of the first band above window w's last non-zero right line.
     let layout = Layout::new(h, gc_right);
     let rend = end[1].min(576);
     let mut bound = [0; 3];
     for i in 0..layout.len() {
         let b = layout.band(i);
-        if right
+        if xr[1]
             .get(b.lo..b.hi.min(rend))
             .is_some_and(|s| s.iter().any(|&v| v != 0))
         {
@@ -247,12 +259,13 @@ pub fn process(
                 .map(|(p, _)| p)
         };
         set(&mut below, b.win, pos);
-        let lines = b.lo..b.hi.min(limit).max(b.lo);
-        let (Some(l), Some(r)) = (left.get_mut(lines.clone()), right.get_mut(lines)) else {
-            continue;
-        };
+        let hi = b.hi.min(limit).max(b.lo);
         match pos {
             Some(p) => {
+                let [left, right] = xr;
+                let (Some(l), Some(r)) = (left.get_mut(b.lo..hi), right.get_mut(b.lo..hi)) else {
+                    continue;
+                };
                 let (kl, kr) = factors(lsf, intensity_scale, p);
                 for (l, r) in l.iter_mut().zip(r) {
                     let x = *l as i64;
@@ -260,7 +273,7 @@ pub fn process(
                     *r = mul(x, kr);
                 }
             }
-            None if ms => mid_side(l, r),
+            None if ms => mid_side(xr, b.lo, hi, SQRT1_2),
             None => {}
         }
     }
@@ -269,11 +282,37 @@ pub fn process(
 /// 1/√2 in Q31.
 const SQRT1_2: i32 = POW2_NEG_QUARTER[2] as i32;
 
-/// L = (M + S)/√2, R = (M - S)/√2 on the paired lines. Each product is at most 2^31/(2√2) in
-/// magnitude, so the sums fit an i32 before they are doubled.
-fn mid_side(left: &mut [i32], right: &mut [i32]) {
-    for (l, r) in left.iter_mut().zip(right) {
-        let (m, s) = (mulh(*l, SQRT1_2), mulh(*r, SQRT1_2));
+/// L = (M + S)/√2, R = (M - S)/√2 on `lo..hi` of `xr = [left, right]`. Each product is at most
+/// 2^31/(2√2) in magnitude, so the sums fit an i32 before they are doubled.
+/// Passing `scale` as a signed non-constant (`SQRT1_2` or `-2`) keeps LLVM's range analysis from
+/// proving `scale >= 0` after `scale == -2` (since `[-2, SQRT1_2] \ {-2}` still includes `-1`),
+/// so `mulh` lowers to 1-instruction ARMv6 `smmul` instead of `umull + asr #31 + mla`.
+#[inline(never)]
+fn mid_side(xr: &mut [[i32; 576]; 2], lo: usize, hi: usize, scale: i32) {
+    if scale == -2 {
+        return;
+    }
+    let [left, right] = xr;
+    let (Some(left), Some(right)) = (left.get_mut(lo..hi), right.get_mut(lo..hi)) else {
+        return;
+    };
+    let (l4, lr) = left.as_chunks_mut::<4>();
+    let (r4, rr) = right.as_chunks_mut::<4>();
+    for (ls, rs) in l4.iter_mut().zip(r4) {
+        macro_rules! pair {
+            ($i:expr) => {{
+                let (m, s) = (mulh(ls[$i], scale), mulh(rs[$i], scale));
+                ls[$i] = (m + s).saturating_add(m + s);
+                rs[$i] = (m - s).saturating_add(m - s);
+            }};
+        }
+        pair!(0);
+        pair!(1);
+        pair!(2);
+        pair!(3);
+    }
+    for (l, r) in lr.iter_mut().zip(rr) {
+        let (m, s) = (mulh(*l, scale), mulh(*r, scale));
         *l = (m + s).saturating_add(m + s);
         *r = (m - s).saturating_add(m - s);
     }

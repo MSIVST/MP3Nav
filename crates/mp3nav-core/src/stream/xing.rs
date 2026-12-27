@@ -46,6 +46,7 @@ const VBRI_AT: usize = 36;
 
 /// A VBRI tag, as Xing fields: VBR, B from its byte count (which counts the tag frame), F from its
 /// frame count less the tag frame. Its delay and TOC are not used (SPEC 6.1, open step 4).
+#[optimize(size)]
 fn vbri(frame: &[u8]) -> Option<Xing> {
     if frame.get(VBRI_AT..VBRI_AT + 4)? != b"VBRI" {
         return None;
@@ -60,6 +61,7 @@ fn vbri(frame: &[u8]) -> Option<Xing> {
 
 /// Parses the tag of a Layer III first frame (`frame` is the whole frame); `None` when it is not
 /// a tag frame. A Xing/Info tag is looked for first, then a VBRI tag.
+#[optimize(size)]
 pub fn parse(frame: &[u8], h: &Header) -> Option<Xing> {
     if h.layer != Layer::III {
         return None;

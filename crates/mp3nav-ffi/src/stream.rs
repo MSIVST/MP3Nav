@@ -135,6 +135,7 @@ impl Source for SrcState {
 impl SrcState {
     /// Measures a callback source (SPEC 6.1, Source) and puts it back. `Err` = it could not be
     /// put back after it was moved.
+    #[optimize(size)]
     fn probe(&mut self) -> Result<(), ()> {
         let (Some(seek), Some(tell)) = (self.seek, self.tell) else {
             return Ok(());
@@ -209,6 +210,7 @@ unsafe fn stream_ref<'a>(s: *const StreamMem) -> Option<&'a Stream> {
 /// `max(window, MIN_WINDOW)` rounded up to 8. A window too big for `size_t` saturates, so that the
 /// caller's allocation fails rather than wraps.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub extern "C" fn mp3nav_memsize(window: usize) -> usize {
     let w = window.max(MP3NAV_MIN_WINDOW);
     w.checked_next_multiple_of(8)
@@ -221,6 +223,7 @@ pub extern "C" fn mp3nav_memsize(window: usize) -> usize {
 ///
 /// # Safety
 /// `out` is null or writable; `mem` is null or points to `memsize` writable bytes.
+#[optimize(size)]
 unsafe fn prepare(
     out: *mut *mut StreamMem,
     mem: *mut c_void,
@@ -248,6 +251,7 @@ unsafe fn prepare(
 ///
 /// # Safety
 /// `m` came from `prepare` and its source state is set; `out` is writable.
+#[optimize(size)]
 unsafe fn finish(out: *mut *mut StreamMem, m: *mut StreamMem) -> c_int {
     // SAFETY: `m` is prepared memory (caller contract).
     let (stream, src, win) = unsafe { parts(m) };
@@ -269,6 +273,7 @@ unsafe fn finish(out: *mut *mut StreamMem, m: *mut StreamMem) -> c_int {
 /// outlives nothing but this call, and its functions work on `datasource` until the stream is
 /// closed.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_open(
     out: *mut *mut mp3nav_stream,
     mem: *mut c_void,
@@ -304,6 +309,7 @@ pub unsafe extern "C" fn mp3nav_open(
 /// # Safety
 /// As `mp3nav_open`; `data` is null or points to `len` readable bytes.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_open_memory(
     out: *mut *mut mp3nav_stream,
     mem: *mut c_void,
@@ -405,6 +411,7 @@ pub unsafe extern "C" fn mp3nav_duration_exact(s: *const mp3nav_stream) -> c_int
 /// # Safety
 /// `s` is null or a stream from `mp3nav_open*`.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_seek(s: *mut mp3nav_stream, sample: c_longlong) -> c_int {
     if s.is_null() || !s.is_aligned() {
         return MP3NAV_ERR_ARG;
@@ -445,6 +452,7 @@ pub unsafe extern "C" fn mp3nav_skipped_frames(s: *const mp3nav_stream) -> c_ulo
 /// # Safety
 /// `s` is null or a stream from `mp3nav_open*`.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_close(s: *mut mp3nav_stream) {
     if s.is_null() || !s.is_aligned() {
         return;
@@ -464,6 +472,7 @@ struct OpenJob {
     result: c_int,
 }
 
+#[optimize(size)]
 unsafe extern "C" fn run_open(arg: *mut c_void) {
     // SAFETY: `arg` is the `OpenJob` of `mp3nav_open_onstack`.
     unsafe {
@@ -478,6 +487,7 @@ unsafe extern "C" fn run_open(arg: *mut c_void) {
 /// As `mp3nav_open`; `ros` is null or a runner that calls the job once on `stack`, which holds
 /// `stack_words` words.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_open_onstack(
     ros: Option<RosFn>,
     stack: *mut c_void,
@@ -556,6 +566,7 @@ struct SeekJob {
     result: c_int,
 }
 
+#[optimize(size)]
 unsafe extern "C" fn run_seek(arg: *mut c_void) {
     // SAFETY: `arg` is the `SeekJob` of `mp3nav_seek_onstack`.
     unsafe {
@@ -569,6 +580,7 @@ unsafe extern "C" fn run_seek(arg: *mut c_void) {
 /// # Safety
 /// As `mp3nav_seek`; `ros` is null or a runner that calls the job once on `stack`.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_seek_onstack(
     ros: Option<RosFn>,
     stack: *mut c_void,

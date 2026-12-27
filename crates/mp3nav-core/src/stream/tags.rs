@@ -2,6 +2,7 @@
 
 /// Length of the ID3v2 tag starting at `b[0]` (header, body and footer if flagged); `None` when
 /// `b` (at least 10 bytes) does not start one.
+#[optimize(size)]
 pub fn id3v2_len(b: &[u8]) -> Option<u64> {
     let h = b.get(..10)?;
     if h.get(..3)? != b"ID3" || !(2..=4).contains(h.get(3)?) {
@@ -30,6 +31,7 @@ fn le32(b: &[u8], at: usize) -> Option<u32> {
 
 /// Bytes at the end of the file taken by an APEv2 tag and/or an ID3v1 tag. `tail` is the last
 /// min(file_len, 160) bytes. The result never exceeds `file_len`.
+#[optimize(size)]
 pub fn trailing_tags_len(tail: &[u8], file_len: u64) -> u64 {
     let mut end = tail.len();
     let mut total: u64 = 0;

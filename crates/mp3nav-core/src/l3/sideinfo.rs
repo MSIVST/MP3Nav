@@ -1,5 +1,4 @@
 //! Layer III side information (ISO/IEC 11172-3 2.4.1.7, 2.4.2.7; 13818-3 LSF syntax).
-use crate::bits::BitReader;
 use crate::header::Header;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -38,15 +37,49 @@ pub enum SideInfoError {
     BlockType,
 }
 
+/// Compact MSB-first byte-refill bit reader for side-info fields (every read is `1 <= n <= 12`).
+struct SideBits<'a> {
+    data: &'a [u8],
+    pos: usize,
+    buf: u32,
+    avail: u32,
+}
+
+impl<'a> SideBits<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            buf: 0,
+            avail: 0,
+        }
+    }
+
+    #[inline(never)]
+    fn read(&mut self, n: u32) -> u32 {
+        while self.avail < n {
+            let b = self.data.get(self.pos).copied().unwrap_or(0) as u32;
+            self.pos += 1;
+            self.buf |= b.wrapping_shl(24u32.wrapping_sub(self.avail));
+            self.avail += 8;
+        }
+        let v = self.buf.wrapping_shr(32u32.wrapping_sub(n));
+        self.buf = self.buf.wrapping_shl(n);
+        self.avail -= n;
+        v
+    }
+}
+
 /// Parse the side information that follows the header (and CRC word, if any).
 /// LSF has one granule, no `scfsi` and no `preflag`; `scalefac_compress` is 9 bits.
+#[inline(never)]
 pub fn parse(side: &[u8], h: &Header) -> Result<SideInfo, SideInfoError> {
     if side.len() < h.side_info_len() {
         return Err(SideInfoError::Short);
     }
     let lsf = h.is_lsf();
     let nch = h.channels();
-    let mut r = BitReader::new(side);
+    let mut r = SideBits::new(side);
     let mut si = SideInfo {
         main_data_begin: r.read(if lsf { 8 } else { 9 }) as u16,
         private_bits: r.read(match (lsf, nch) {

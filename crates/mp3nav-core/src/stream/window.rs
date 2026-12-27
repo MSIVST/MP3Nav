@@ -141,6 +141,7 @@ impl Window {
 
     /// Moves `n` bytes ahead: by seek when the source has one, else by reading and discarding.
     /// False when the input ends first.
+    #[optimize(size)]
     pub fn skip(&mut self, n: u64, buf: &mut [u8], src: &mut dyn Source) -> bool {
         let mut left = n;
         let held = u64::from(self.end - self.start.min(self.end));

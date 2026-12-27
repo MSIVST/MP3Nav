@@ -8,6 +8,7 @@
 //! The panic handler calls an undefined symbol, so every ARM link proves that no panic path is
 //! left (SPEC 3).
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_arch = "arm", feature(optimize_attribute))]
 
 use core::ffi::{c_int, c_long, c_ulong, c_void};
 use core::{ptr, slice};
@@ -41,6 +42,7 @@ const MEMSIZE: usize = size_of::<Decoder>().next_multiple_of(8);
 const _: () = assert!(align_of::<Decoder>() <= 8);
 
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub extern "C" fn mp3nav_frame_memsize() -> usize {
     MEMSIZE
 }
@@ -51,6 +53,7 @@ pub extern "C" fn mp3nav_frame_memsize() -> usize {
 /// # Safety
 /// `mem` is null or points to `memsize` writable bytes, used by nothing else while the decoder is.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_frame_init(mem: *mut c_void, memsize: usize) -> *mut Decoder {
     if mem.is_null() || !mem.addr().is_multiple_of(8) || memsize < MEMSIZE {
         return ptr::null_mut();
@@ -67,6 +70,7 @@ pub unsafe extern "C" fn mp3nav_frame_init(mem: *mut c_void, memsize: usize) -> 
 /// # Safety
 /// `d` is null or a decoder returned by `mp3nav_frame_init`.
 #[unsafe(no_mangle)]
+#[optimize(size)]
 pub unsafe extern "C" fn mp3nav_frame_reset(d: *mut Decoder) {
     if d.is_aligned() {
         // SAFETY: a non-null `d` is a decoder from mp3nav_frame_init (caller contract).

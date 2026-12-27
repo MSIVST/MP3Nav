@@ -66,10 +66,10 @@ impl Reservoir {
                 break;
             };
             let tmp = *tmp;
-            if let Some(dst) = self.buf.get_mut(i..i + 8) {
-                if let Ok(dst) = <&mut [u8; 8]>::try_from(dst) {
-                    *dst = tmp;
-                }
+            if let Some(dst) = self.buf.get_mut(i..i + 8)
+                && let Ok(dst) = <&mut [u8; 8]>::try_from(dst)
+            {
+                *dst = tmp;
             }
             i += 8;
         }

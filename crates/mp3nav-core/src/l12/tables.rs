@@ -40,6 +40,7 @@ impl Quant {
 }
 
 /// Layer I: allocation 1-14 gives 2^(alloc+1) - 1 levels in alloc + 1 bits; 0 and 15 give `None`.
+#[optimize(size)]
 pub fn layer1_quant(alloc: u32) -> Option<Quant> {
     if (1..=14).contains(&alloc) {
         Some(Quant {
@@ -129,12 +130,14 @@ impl Layer2Table {
     }
 
     /// Allocation bits of subband `sb`; 0 at and above `sblimit`.
+    #[optimize(size)]
     pub fn nbal(&self, sb: usize) -> u32 {
         self.row(sb).map_or(0, |(_, nbal)| nbal)
     }
 
     /// Quantiser of allocation `index` in subband `sb`; `None` for index 0, `sb >= sblimit` and
     /// an index the row does not define.
+    #[optimize(size)]
     pub fn quant(&self, sb: usize, index: u32) -> Option<Quant> {
         let (levels, nbal) = self.row(sb)?;
         if index == 0 || index >= 1 << nbal {
@@ -146,6 +149,7 @@ impl Layer2Table {
 }
 
 /// The table for a Layer II header (SPEC 4.3 selection rule).
+#[optimize(size)]
 pub fn layer2_table(h: &Header) -> &'static Layer2Table {
     if h.version != Version::Mpeg1 {
         return &B1_LSF;

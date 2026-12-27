@@ -83,6 +83,7 @@ const CBRT2_Q31: [u32; 3] = [1 << 31, mant43(2), mant43(4)];
 /// Fast `(mant43(n), exp43(n))` for `TABLE_LEN <= n <= MAX_IS`, within 7 ULPs of `mant43(n)`
 /// (over 28 bits of precision) using 3-step Newton-Raphson inverse cube root in `u64` (no `u128`,
 /// no divisions).
+#[optimize(size)]
 fn mant43_fast(n: u32) -> (u32, u32) {
     const INV3: u64 = 0x5555_5556; // round(2^32 / 3)
     const INIT_C0: u32 = 2_561_947_992; // round(1.193 * 2^31)
@@ -103,7 +104,7 @@ fn mant43_fast(n: u32) -> (u32, u32) {
     let p = (x2 * y2) >> 31;
     let mut q = (4 * b) / 3;
     let r = ((4 * b) % 3) as usize;
-    let mut m = (p * CBRT2_Q31[r] as u64) >> 31;
+    let mut m = (p * CBRT2_Q31[r.min(2)] as u64) >> 31;
     while m >= (1u64 << 32) {
         m >>= 1;
         q += 1;
@@ -148,6 +149,7 @@ fn line_band(v: i32, e4: i32, k_base: i32, q: u64, one: i32) -> i32 {
 /// clamped to i32: an overload gives i32::MAX, or i32::MIN when negative.
 #[cold]
 #[inline(never)]
+#[optimize(size)]
 fn line_any(v: i32, e4: i32) -> i32 {
     let n = v.unsigned_abs().min(MAX_IS);
     if n == 0 {
@@ -197,6 +199,153 @@ fn short_e4(gc: &GranuleChannel, sf: &Scalefactors, b: usize, w: usize) -> i32 {
     gc.global_gain as i32 - 210 - 8 * sbg - (scf << (1 + gc.scalefac_scale as u32))
 }
 
+/// Requantises one scalefactor band `lo..hi` (`hi <= end`) with quarter-step exponent `e4`.
+/// Out of line so long, short, and mixed band loops share one copy and give the inner `11..=31`
+/// loop all ARM registers without spills.
+#[inline(never)]
+fn put_band(
+    is: &[i32; 576],
+    xr: &mut [i32; 576],
+    lo: usize,
+    hi: usize,
+    big: usize,
+    e4: i32,
+) {
+    let (Some(x_slice), Some(v_slice)) = (xr.get_mut(lo..hi), is.get(lo..hi)) else {
+        return;
+    };
+    let k_base = 3 - (e4 >> 2);
+    let q = POW2_QUARTER[(e4 & 3) as usize] as u64;
+    if lo >= big && k_base >= 1 {
+        let one = if k_base < 32 {
+            ((((q >> 1) as u32 >> k_base) + 1) >> 1) as i32
+        } else {
+            0
+        };
+        let neg_one = -one;
+        let (x4, x_rem) = x_slice.as_chunks_mut::<4>();
+        let (v4, v_rem) = v_slice.as_chunks::<4>();
+        for (xs, vs) in x4.iter_mut().zip(v4) {
+            macro_rules! c1 {
+                ($i:expr) => {{
+                    let v = vs[$i];
+                    xs[$i] = if v > 0 {
+                        one
+                    } else if v < 0 {
+                        neg_one
+                    } else {
+                        0
+                    };
+                }};
+            }
+            c1!(0);
+            c1!(1);
+            c1!(2);
+            c1!(3);
+        }
+        for (x, &v) in x_rem.iter_mut().zip(v_rem) {
+            *x = if v > 0 {
+                one
+            } else if v < 0 {
+                neg_one
+            } else {
+                0
+            };
+        }
+        return;
+    }
+    // For `n < TABLE_LEN` (256), `EXP43[n]` lies in `0..=10`. So when `11 <= k_base <= 31`,
+    // `k = k_base - EXP43[n]` is guaranteed to lie in `1..=31` for every table entry: no
+    // per-line `k` range checks needed.
+    if (11..=31).contains(&k_base) {
+        let one = ((((q >> 1) as u32 >> k_base) + 1) >> 1) as i32;
+        let neg_one = -one;
+        for (x, &v) in x_slice.iter_mut().zip(v_slice) {
+            *x = if v == 0 {
+                0
+            } else {
+                let n = v.unsigned_abs() as usize;
+                if n == 1 {
+                    if v < 0 { neg_one } else { one }
+                } else if n < TABLE_LEN {
+                    let k = (k_base - EXP43[n] as i32) as u32;
+                    let hi = (POW43[n] as u64 * q) >> 32;
+                    let mag = (((hi as u32).wrapping_shr(k) + 1) >> 1) as i32;
+                    if v < 0 { -mag } else { mag }
+                } else {
+                    line_any(v, e4)
+                }
+            };
+        }
+    } else {
+        let one = if (1..32).contains(&k_base) {
+            ((((q >> 1) as u32 >> k_base) + 1) >> 1) as i32
+        } else {
+            0
+        };
+        for (x, &v) in x_slice.iter_mut().zip(v_slice) {
+            *x = line_band(v, e4, k_base, q, one);
+        }
+    }
+}
+
+fn requantize_inner(
+    is: &[i32; 576],
+    end: usize,
+    big: usize,
+    gc: &GranuleChannel,
+    sf: &Scalefactors,
+    h: &Header,
+    xr: &mut [i32; 576],
+) {
+    if !(gc.window_switching && gc.block_type == 2) {
+        let starts = sfb::long(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            let lo = lo as usize;
+            if lo >= end {
+                break;
+            }
+            put_band(is, xr, lo, (hi as usize).min(end), big, long_e4(gc, sf, b));
+        }
+    } else if !gc.mixed_block {
+        let starts = sfb::short(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            if 3 * lo as usize >= end {
+                break;
+            }
+            let width = hi - lo;
+            for w in 0..3 {
+                let first = (3 * lo + w * width) as usize;
+                if first >= end {
+                    continue;
+                }
+                put_band(
+                    is,
+                    xr,
+                    first,
+                    (first + width as usize).min(end),
+                    big,
+                    short_e4(gc, sf, b, w as usize),
+                );
+            }
+        }
+    } else {
+        let starts = sfb::mixed(h);
+        let n_long = sfb::mixed_long_bands(h);
+        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
+            let lo = lo as usize;
+            if lo >= end {
+                break;
+            }
+            let e4 = match b.checked_sub(n_long) {
+                None => long_e4(gc, sf, b),
+                Some(k) => short_e4(gc, sf, 3 + k / 3, k % 3),
+            };
+            put_band(is, xr, lo, (hi as usize).min(end), big, e4);
+        }
+    }
+}
+
 /// Requantises the first `end` lines of one granule and channel (`end` from Huffman decoding,
 /// clamped to 576) into `xr`; lines from `end` on are 0. The band layout follows the block:
 /// long (`sfb::long`), short (`sfb::short`, lines by band, then window, then frequency) or mixed
@@ -210,84 +359,26 @@ pub fn requantize(
     xr: &mut [i32; 576],
 ) {
     let end = end.min(576);
-    let mut put = |lo: u16, hi: u16, e4: i32| {
-        let lo = lo as usize;
-        if lo >= end {
-            return;
-        }
-        let k_base = 3 - (e4 >> 2);
-        let q = POW2_QUARTER[(e4 & 3) as usize] as u64;
-        // For |v| == 1: POW43[1] = 2^31, EXP43[1] = 0, so hi = q >> 1.
-        let one = if k_base >= 1 && k_base < 32 {
-            ((((q >> 1) as u32 >> k_base) + 1) >> 1) as i32
-        } else {
-            0
-        };
-        let lines = xr
-            .iter_mut()
-            .zip(is)
-            .take((hi as usize).min(end))
-            .skip(lo);
-        // For `n < TABLE_LEN` (256), `EXP43[n]` lies in `0..=10`. So when `11 <= k_base <= 31`,
-        // `k = k_base - EXP43[n]` is guaranteed to lie in `1..=31` for every table entry: no
-        // per-line `k` range checks needed.
-        if (11..=31).contains(&k_base) {
-            lines.for_each(|(x, &v)| {
-                *x = if v == 0 {
-                    0
-                } else {
-                    let n = v.unsigned_abs() as usize;
-                    if n == 1 {
-                        if v < 0 { -one } else { one }
-                    } else if n < TABLE_LEN {
-                        let k = (k_base - EXP43[n] as i32) as u32;
-                        let hi = (POW43[n] as u64 * q) >> 32;
-                        let mag = (((hi as u32).wrapping_shr(k) + 1) >> 1) as i32;
-                        if v < 0 { -mag } else { mag }
-                    } else {
-                        line_any(v, e4)
-                    }
-                };
-            });
-        } else {
-            lines.for_each(|(x, &v)| *x = line_band(v, e4, k_base, q, one));
-        }
-    };
-    if !(gc.window_switching && gc.block_type == 2) {
-        let starts = sfb::long(h);
-        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
-            if lo as usize >= end {
-                break;
-            }
-            put(lo, hi, long_e4(gc, sf, b));
-        }
-    } else if !gc.mixed_block {
-        let starts = sfb::short(h);
-        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
-            if 3 * lo as usize >= end {
-                break;
-            }
-            let width = hi - lo;
-            for w in 0..3 {
-                let first = 3 * lo + w * width;
-                put(first, first + width, short_e4(gc, sf, b, w as usize));
-            }
-        }
-    } else {
-        let starts = sfb::mixed(h);
-        let n_long = sfb::mixed_long_bands(h);
-        for (b, (&lo, &hi)) in starts.iter().zip(&starts[1..]).enumerate() {
-            if lo as usize >= end {
-                break;
-            }
-            let e4 = match b.checked_sub(n_long) {
-                None => long_e4(gc, sf, b),
-                Some(k) => short_e4(gc, sf, 3 + k / 3, k % 3),
-            };
-            put(lo, hi, e4);
-        }
+    requantize_inner(is, end, 576, gc, sf, h, xr);
+    if let Some(tail) = xr.get_mut(end..) {
+        tail.fill(0);
     }
-    xr.iter_mut().skip(end).for_each(|x| *x = 0);
+}
+
+/// Like `requantize`, for `Decoder`: lines from `2 * gc.big_values` up to `end` came from
+/// count1 decoding (values in `-1..=1`), and lines from `end` on are left for the caller to
+/// zero only up to the active stereo/hybrid limit.
+pub(crate) fn requantize_from_huffman(
+    is: &[i32; 576],
+    end: usize,
+    gc: &GranuleChannel,
+    sf: &Scalefactors,
+    h: &Header,
+    xr: &mut [i32; 576],
+) {
+    let end = end.min(576);
+    let big = (2 * gc.big_values as usize).min(end);
+    requantize_inner(is, end, big, gc, sf, h, xr);
 }
 
 #[cfg(test)]

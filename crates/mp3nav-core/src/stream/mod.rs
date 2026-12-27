@@ -420,6 +420,7 @@ fn confirmed(
 
 /// Reads until `buf` is full or the source ends; returns the bytes delivered. A source that
 /// reports more than it was asked for is clamped.
+#[optimize(size)]
 fn read_full(buf: &mut [u8], src: &mut dyn Source) -> usize {
     let mut got = 0;
     while got < buf.len() {
@@ -464,6 +465,7 @@ impl Stream {
 
     /// Opens the stream: tags, first frame, Xing/Info tag, joined-file check, bitrate scan and
     /// duration (SPEC 6.1, Open). `win` is the input window, which every later call gets again.
+    #[optimize(size)]
     pub fn open(&mut self, win: &mut [u8], src: &mut dyn Source) -> Result<(), StreamError> {
         #[cfg(feature = "work")]
         self.begin_work();
@@ -479,6 +481,7 @@ impl Stream {
         r
     }
 
+    #[optimize(size)]
     fn clear(&mut self) {
         self.dec.reset();
         self.window = Window::default();
@@ -494,6 +497,7 @@ impl Stream {
     }
 
     /// Moves the source and the window to `pos`, forgetting the zero runs.
+    #[optimize(size)]
     fn goto(&mut self, pos: u64, src: &mut dyn Source) -> bool {
         let ok = src.seek(pos);
         if ok {
@@ -505,6 +509,7 @@ impl Stream {
 
     /// Reads the last `min(len, 160)` bytes of the source into the front of `win` and returns
     /// the length of the ID3v1 and APEv2 tags there; the source is then back at 0.
+    #[optimize(size)]
     fn trailing_tags(&mut self, win: &mut [u8], src: &mut dyn Source, len: u64) -> Option<u64> {
         let n = len.min(160);
         if !src.seek(len - n) {
@@ -519,6 +524,7 @@ impl Stream {
         self.goto(0, src).then_some(total)
     }
 
+    #[optimize(size)]
     fn open_stream(&mut self, win: &mut [u8], src: &mut dyn Source) -> Result<(), StreamError> {
         let file_len = src.len().filter(|_| src.seek(0));
         self.window.reset_at(0);
@@ -573,6 +579,7 @@ impl Stream {
     }
 
     /// Open steps 3-6 once the first frame, `flen` bytes at the window's start, is found.
+    #[optimize(size)]
     fn open_first_frame(
         &mut self,
         win: &mut [u8],
@@ -676,7 +683,7 @@ impl Stream {
                 }
             }
             if n > 0 {
-                self.mean_bitrate = (sum / u64::from(n)) as u32;
+                self.mean_bitrate = (sum / u64::from(n).max(1)) as u32;
             }
             self.cbr = (n > 0 && same && !(self.has_tag != 0 && self.xing.vbr)) as u8;
             if !self.goto(self.audio_start, src) {
@@ -704,7 +711,7 @@ impl Stream {
         } else if seekable && self.mean_bitrate > 0 {
             let bytes = self.audio_end.saturating_sub(self.audio_start);
             let bits = bytes.saturating_mul(8).saturating_mul(u64::from(self.rate));
-            self.duration = (bits / u64::from(self.mean_bitrate)).saturating_sub(skip);
+            self.duration = (bits / u64::from(self.mean_bitrate).max(1)).saturating_sub(skip);
             self.duration_kind = DURATION_ESTIMATED;
         }
         Ok(())
@@ -719,6 +726,7 @@ impl Stream {
     /// frame must be confirmed (the seek's search). Otherwise frames not compatible with the first are consumed, counted
     /// and the reservoir is dropped.
     #[inline(never)]
+    #[optimize(size)]
     fn locate(
         &mut self,
         win: &mut [u8],
@@ -806,6 +814,7 @@ impl Stream {
     /// Whether the frame `h` at the window's start is confirmed (SPEC 6.1, Open step 3), reading
     /// ahead as far as that needs.
     #[inline(never)]
+    #[optimize(size)]
     fn confirm(&mut self, win: &mut [u8], src: &mut dyn Source, h: &Header) -> bool {
         // `fill` keeps the position: only bytes before it are compacted away.
         let pos = self.window.pos();
@@ -949,6 +958,7 @@ impl Stream {
     /// pre-rolled from the byte map and discarded up to the target. `Unsupported` on a
     /// forward-only source; a source failure is `Decode` and sticks.
     #[inline(never)]
+    #[optimize(size)]
     pub fn seek(
         &mut self,
         win: &mut [u8],
@@ -976,6 +986,7 @@ impl Stream {
     }
 
     #[inline(never)]
+    #[optimize(size)]
     fn seek_to(
         &mut self,
         win: &mut [u8],
@@ -1057,6 +1068,7 @@ impl Stream {
 
     /// The byte offset of decoded position `x`, clamped to the audio range (SPEC 6.1, Seek).
     #[inline(never)]
+    #[optimize(size)]
     fn map_offset(&self, x: u64) -> u64 {
         let raw = if self.toc_map() {
             let full = u64::from(self.xing.frames)
@@ -1085,6 +1097,7 @@ impl Stream {
 
     /// The frame index of the frame at offset `off` (SPEC 6.1, Seek, landing index).
     #[inline(never)]
+    #[optimize(size)]
     fn landing_index(&self, off: u64) -> u64 {
         let spf = u64::from(self.spf).max(1);
         if self.cbr != 0 {
@@ -1107,7 +1120,7 @@ impl Stream {
                 for i in 0..100 {
                     let (a, c) = (self.toc_at(i) * 65_536, self.toc_at(i + 1) * 65_536);
                     if v >= a && v < c {
-                        p_fp = i as u64 * 65_536 + (v - a) * 65_536 / (c - a);
+                        p_fp = i as u64 * 65_536 + (v - a) * 65_536 / (c - a).max(1);
                         break;
                     }
                 }

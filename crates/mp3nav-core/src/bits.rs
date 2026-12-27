@@ -24,12 +24,16 @@ impl<'a> BitReader<'a> {
         // offset `o` < 8: they are the top n bits of the 32 bits from `o`. One range check
         // covers all 5 bytes when they lie inside the data.
         let first = self.bit >> 3;
-        let b: [u8; 5] = match self.data.get(first..first + 5) {
-            Some(&[b0, b1, b2, b3, b4]) => [b0, b1, b2, b3, b4],
-            _ => core::array::from_fn(|i| self.data.get(first + i).copied().unwrap_or(0)),
+        let w40: u64 = match self.data.get(first..first + 5) {
+            Some(&[b0, b1, b2, b3, b4]) => {
+                ((u32::from_be_bytes([b0, b1, b2, b3]) as u64) << 8) | b4 as u64
+            }
+            _ => peek_tail(self.data, first),
         };
         let o = (self.bit & 7) as u32;
-        let w = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) << o) | (b[4] as u32 >> (8 - o));
+        let hi = (w40 >> 8) as u32;
+        let lo = (w40 & 0xFF) as u32;
+        let w = (hi << o) | (lo >> (8 - o));
         w >> (32 - n)
     }
 
@@ -49,15 +53,43 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// Out-of-line end-of-slice fallback for `BitReader::peek`, returning the 5 big-endian bytes in
+/// the low 40 bits of a `u64` (registers, no stack slot or `memcpy`).
+#[cold]
+#[inline(never)]
+#[optimize(size)]
+fn peek_tail(data: &[u8], first: usize) -> u64 {
+    let mut w = 0u64;
+    for i in 0..5 {
+        w = (w << 8) | data.get(first + i).copied().unwrap_or(0) as u64;
+    }
+    w
+}
+
 /// Big-endian words of `bytes` into `words`, then a zero word; bytes that do not fit are dropped.
 pub fn load_words(bytes: &[u8], words: &mut [i32]) {
     let (full, tail) = bytes.as_chunks::<4>();
-    let mut last = [0; 4];
-    for (l, &b) in last.iter_mut().zip(tail) {
-        *l = b;
+    let n = full.len().min(words.len());
+    if let (Some(dst), Some(src)) = (words.get_mut(..n), full.get(..n)) {
+        let (dst2, dst_rem) = dst.as_chunks_mut::<2>();
+        let (src2, src_rem) = src.as_chunks::<2>();
+        for (d, s) in dst2.iter_mut().zip(src2) {
+            d[0] = i32::from_be_bytes(s[0]);
+            d[1] = i32::from_be_bytes(s[1]);
+        }
+        if let (Some(d), Some(s)) = (dst_rem.first_mut(), src_rem.first()) {
+            *d = i32::from_be_bytes(*s);
+        }
     }
-    for (w, c) in words.iter_mut().zip(full.iter().chain([&last, &[0; 4]])) {
-        *w = i32::from_be_bytes(*c);
+    if let Some(w) = words.get_mut(n) {
+        let mut last = [0u8; 4];
+        for (l, &b) in last.iter_mut().zip(tail) {
+            *l = b;
+        }
+        *w = i32::from_be_bytes(last);
+    }
+    if let Some(w) = words.get_mut(n + 1) {
+        *w = 0;
     }
 }
 
@@ -99,6 +131,39 @@ impl<'a> WordReader<'a> {
         v
     }
 
+    /// Reads `n` bits (n <= 32), treating bits at or past `stop` as zero and capping `pos` at
+    /// `stop` (when `pos < stop`).
+    #[optimize(size)]
+    pub fn read_bounded(&mut self, stop: usize, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let next = self.bit + n as usize;
+        if next <= stop {
+            let v = self.peek(n);
+            self.bit = next;
+            v
+        } else {
+            self.read_bounded_tail(stop, n)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[optimize(size)]
+    fn read_bounded_tail(&mut self, stop: usize, n: u32) -> u32 {
+        let avail = stop.saturating_sub(self.bit);
+        let v = if avail > 0 {
+            self.peek(avail as u32) << (n - avail as u32)
+        } else {
+            0
+        };
+        if self.bit < stop {
+            self.bit = stop;
+        }
+        v
+    }
+
     #[inline(always)]
     pub fn skip(&mut self, n: usize) {
         self.bit += n;
@@ -108,5 +173,15 @@ impl<'a> WordReader<'a> {
     #[inline(always)]
     pub fn pos(&self) -> usize {
         self.bit
+    }
+
+    #[inline(always)]
+    pub(crate) fn words(&self) -> &'a [i32] {
+        self.words
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_pos(&mut self, bit: usize) {
+        self.bit = bit;
     }
 }
