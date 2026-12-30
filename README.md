@@ -103,6 +103,13 @@ Add `crates/mp3nav-core` directly: `#![no_std]`, zero dependencies, zero `unsafe
 `mp3nav_core::stream::Stream` for full container/gapless/seek support, or
 `mp3nav_core::decoder::Decoder` for raw frames.
 
+### Embedded & ARM Compatibility
+
+MP3Nav needs **~22.5 KB** state (frame API) or **~36.4 KB** (stream API with 8 KB window) plus
+**~1.3 KB** stack and **~60–82 KB** code+rodata, and has no strict-alignment violations
+(`+strict-align` clean). Any **ARMv4T+** chip with enough RAM, flash, and clock speed (roughly
+~40–60 MHz+ for real-time 128 kbps MP3 on ARM7TDMI, less on ARMv5TE/v6+) should run it unmodified.
+
 ---
 
 ## Format Coverage
