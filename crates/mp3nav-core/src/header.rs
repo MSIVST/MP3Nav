@@ -46,6 +46,8 @@ pub struct Header {
     pub padding: bool,
     pub mode: Mode,
     pub mode_extension: u8,
+    /// Emphasis field (`b[3] & 3`): 0 = none, 1 = 50/15 us, 2 = reserved, 3 = CCITT J.17.
+    pub emphasis: u8,
     pub frame_len: usize,
 }
 
@@ -169,6 +171,7 @@ pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
         _ => Mode::Mono,
     };
     let mode_extension = (b[3] >> 4) & 3;
+    let emphasis = b[3] & 3;
     let pad = padding as u32;
     let frame_len = match (layer, version) {
         (Layer::I, _) => (12 * bitrate / rate + pad) * 4,
@@ -184,6 +187,7 @@ pub fn parse_header(b: [u8; 4]) -> Result<Header, HeaderError> {
         padding,
         mode,
         mode_extension,
+        emphasis,
         frame_len,
     })
 }

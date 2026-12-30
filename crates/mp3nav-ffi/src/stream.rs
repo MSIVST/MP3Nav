@@ -8,8 +8,13 @@
 use core::ffi::{c_int, c_long, c_longlong, c_short, c_ulong, c_void};
 use core::{ptr, slice};
 
+use mp3nav_core::deemphasis::DeemphasisMode;
 use mp3nav_core::stream::source::Source;
-use mp3nav_core::stream::{Stream, StreamError};
+use mp3nav_core::stream::{SeekEntry, Stream, StreamError};
+
+/// `mp3nav_seek_entry` of the C header: `(offset, frame)` checkpoint for VBR indexing.
+#[allow(non_camel_case_types)]
+pub type mp3nav_seek_entry = SeekEntry;
 
 pub const MP3NAV_MAX_FRAME: c_int = 1152;
 pub const MP3NAV_MIN_WINDOW: usize = Stream::MIN_WINDOW;
@@ -444,6 +449,113 @@ pub unsafe extern "C" fn mp3nav_tell(s: *const mp3nav_stream) -> c_longlong {
 pub unsafe extern "C" fn mp3nav_skipped_frames(s: *const mp3nav_stream) -> c_ulong {
     // SAFETY: caller contract.
     unsafe { stream_ref(s) }.map_or(0, |s| c_ulong::from(s.skipped_frames()))
+}
+
+/// Enables (non-zero) or disables (`0`, default) optional packet-loss concealment on dropped,
+/// incompatible, or truncated frames. Returns `MP3NAV_OK` or `MP3NAV_ERR_ARG`.
+///
+/// # Safety
+/// `s` is null or a stream from `mp3nav_open*`.
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_set_plc(s: *mut mp3nav_stream, enable: c_int) -> c_int {
+    if s.is_null() || !s.is_aligned() {
+        return MP3NAV_ERR_ARG;
+    }
+    // SAFETY: a non-null, aligned stream (caller contract).
+    let (stream, _, _) = unsafe { parts(s) };
+    stream.set_plc(enable != 0);
+    MP3NAV_OK
+}
+
+/// Sets the de-emphasis filter mode (`MP3NAV_DEEMPH_*`). Returns `MP3NAV_OK` or `MP3NAV_ERR_ARG`.
+///
+/// # Safety
+/// `s` is null or a stream from `mp3nav_open*`.
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_set_deemphasis(s: *mut mp3nav_stream, mode: c_int) -> c_int {
+    if s.is_null() || !s.is_aligned() {
+        return MP3NAV_ERR_ARG;
+    }
+    let Some(mode) = u8::try_from(mode).ok().and_then(DeemphasisMode::from_u8) else {
+        return MP3NAV_ERR_ARG;
+    };
+    // SAFETY: a non-null, aligned stream (caller contract).
+    let (stream, _, _) = unsafe { parts(s) };
+    stream.set_deemphasis(mode);
+    MP3NAV_OK
+}
+
+/// Scans frame headers into `entries[0..max_entries]` (zero allocation), upgrades `mp3nav_duration`
+/// to exact, restores the stream position, and returns the number of entries written (`>= 0`) or a
+/// negative `mp3nav_result`.
+///
+/// # Safety
+/// `s` is null or a stream from `mp3nav_open*`; `entries` is null or points to `max_entries`
+/// writable `mp3nav_seek_entry` structs that do not overlap `s`.
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_build_index(
+    s: *mut mp3nav_stream,
+    entries: *mut mp3nav_seek_entry,
+    max_entries: usize,
+) -> c_int {
+    if s.is_null()
+        || !s.is_aligned()
+        || entries.is_null()
+        || !entries.is_aligned()
+        || max_entries == 0
+        || max_entries > isize::MAX as usize / size_of::<mp3nav_seek_entry>()
+    {
+        return MP3NAV_ERR_ARG;
+    }
+    // SAFETY: non-null, aligned stream (caller contract).
+    let (stream, src, win) = unsafe { parts(s) };
+    // SAFETY: non-null, aligned, non-overlapping slice of `max_entries` entries (caller contract).
+    let buf = unsafe { slice::from_raw_parts_mut(entries, max_entries) };
+    match stream.build_index(win, src, buf) {
+        Ok(n) => c_int::try_from(n).unwrap_or(c_int::MAX),
+        Err(e) => code(e),
+    }
+}
+
+/// Sample-exact seek using an index built by `mp3nav_build_index`. Falls back to `mp3nav_seek`
+/// when `count == 0` (`entries` may be null when `count == 0`).
+///
+/// # Safety
+/// `s` is null or a stream from `mp3nav_open*`; `entries` points to `count` readable
+/// `mp3nav_seek_entry` structs (or is null when `count == 0`).
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_seek_indexed(
+    s: *mut mp3nav_stream,
+    entries: *const mp3nav_seek_entry,
+    count: usize,
+    sample: c_longlong,
+) -> c_int {
+    if s.is_null() || !s.is_aligned() {
+        return MP3NAV_ERR_ARG;
+    }
+    if count > 0
+        && (entries.is_null()
+            || !entries.is_aligned()
+            || count > isize::MAX as usize / size_of::<mp3nav_seek_entry>())
+    {
+        return MP3NAV_ERR_ARG;
+    }
+    // SAFETY: non-null, aligned stream (caller contract).
+    let (stream, src, win) = unsafe { parts(s) };
+    let idx: &[SeekEntry] = if count == 0 {
+        &[]
+    } else {
+        // SAFETY: non-null, aligned, valid slice of `count` entries (caller contract).
+        unsafe { slice::from_raw_parts(entries, count) }
+    };
+    match stream.seek_indexed(win, src, idx, u64::try_from(sample).unwrap_or(0)) {
+        Ok(()) => MP3NAV_OK,
+        Err(e) => code(e),
+    }
 }
 
 /// Closes the stream: later calls on its memory see a closed stream. The memory is the caller's
@@ -1407,6 +1519,8 @@ mod tests {
 _Static_assert(MP3NAV_MAX_FRAME == 1152 && MP3NAV_MIN_WINDOW == 4096 && MP3NAV_DEFAULT_WINDOW == 8192, "");
 _Static_assert(MP3NAV_OK == 0 && MP3NAV_ERR_FORMAT == -1 && MP3NAV_ERR_UNSUP == -2, "");
 _Static_assert(MP3NAV_ERR_DECODE == -3 && MP3NAV_ERR_ARG == -4 && MP3NAV_ONSTACK_WORDS == 1024u, "");
+_Static_assert(MP3NAV_DEEMPH_AUTO == 0 && MP3NAV_DEEMPH_OFF == 1 && MP3NAV_DEEMPH_5015 == 2 && MP3NAV_DEEMPH_J17 == 3, "");
+_Static_assert(sizeof(mp3nav_seek_entry) == 16, "");
 mp3nav_result (*p1)(mp3nav_stream **, void *, size_t, void *, const mp3nav_callbacks *) = mp3nav_open;
 mp3nav_result (*p2)(mp3nav_stream **, void *, size_t, const void *, size_t) = mp3nav_open_memory;
 int (*p3)(mp3nav_stream *, short *, int) = mp3nav_read;
@@ -1419,6 +1533,12 @@ long long (*p9)(const mp3nav_stream *) = mp3nav_tell;
 unsigned long (*p10)(const mp3nav_stream *) = mp3nav_skipped_frames;
 void (*p11)(mp3nav_stream *) = mp3nav_close;
 size_t (*p12)(size_t) = mp3nav_memsize;
+int (*p13)(mp3nav_stream *, int) = mp3nav_set_plc;
+int (*p14)(mp3nav_stream *, int) = mp3nav_set_deemphasis;
+int (*p15)(mp3nav_stream *, mp3nav_seek_entry *, size_t) = mp3nav_build_index;
+int (*p16)(mp3nav_stream *, const mp3nav_seek_entry *, size_t, long long) = mp3nav_seek_indexed;
+int (*p17)(const mp3nav_frame_dec *) = mp3nav_frame_last_crc;
+int (*p18)(mp3nav_frame_dec *, int) = mp3nav_frame_set_deemphasis;
 mp3nav_result (*q1)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_stream **, void *, size_t,
                     void *, const mp3nav_callbacks *) = mp3nav_open_onstack;
 int (*q2)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_stream *, short *, int) = mp3nav_read_onstack;
@@ -1477,6 +1597,74 @@ int (*q4)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_frame_dec *, con
         }
         if checked == 0 {
             println!("headers_compile: no C compiler found; the headers were NOT checked");
+        }
+    }
+
+    #[test]
+    fn plc_deemphasis_and_vbr_index_c_api() {
+        let data = fixture("container/lame_vbr2_joint.mp3");
+        let mut m = memory(8192);
+        let (r, s) = open_mem(&mut m, &data);
+        assert_eq!(r, MP3NAV_OK);
+        unsafe {
+            // Bad arguments
+            assert_eq!(mp3nav_set_plc(ptr::null_mut(), 1), MP3NAV_ERR_ARG);
+            assert_eq!(
+                mp3nav_set_deemphasis(ptr::null_mut(), crate::MP3NAV_DEEMPH_OFF),
+                MP3NAV_ERR_ARG
+            );
+            assert_eq!(mp3nav_set_deemphasis(s, 99), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_set_deemphasis(s, -1), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_set_plc(s, 1), MP3NAV_OK);
+            assert_eq!(mp3nav_set_plc(s, 0), MP3NAV_OK);
+            assert_eq!(mp3nav_set_deemphasis(s, crate::MP3NAV_DEEMPH_OFF), MP3NAV_OK);
+            assert_eq!(mp3nav_set_deemphasis(s, crate::MP3NAV_DEEMPH_AUTO), MP3NAV_OK);
+
+            // Build VBR index and perform sample-exact indexed seek.
+            let mut entries = [mp3nav_seek_entry::default(); 32];
+            assert_eq!(mp3nav_build_index(ptr::null_mut(), entries.as_mut_ptr(), 32), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_build_index(s, ptr::null_mut(), 32), MP3NAV_ERR_ARG);
+            assert_eq!(mp3nav_build_index(s, entries.as_mut_ptr(), 0), MP3NAV_ERR_ARG);
+            let cnt = mp3nav_build_index(s, entries.as_mut_ptr(), entries.len());
+            assert!(cnt > 0 && (cnt as usize) <= entries.len());
+            assert_eq!(mp3nav_duration_exact(s), 1);
+
+            let full = c_all(s);
+            let ch = mp3nav_channels(s) as usize;
+            let target = (full.len() / ch / 2 + 231) as c_longlong;
+            assert_eq!(
+                mp3nav_seek_indexed(s, ptr::null(), 1, target),
+                MP3NAV_ERR_ARG
+            );
+            // count == 0 with null entries falls back to mp3nav_seek.
+            assert_eq!(mp3nav_seek_indexed(s, ptr::null(), 0, 0), MP3NAV_OK);
+            assert_eq!(
+                mp3nav_seek_indexed(s, entries.as_ptr(), cnt as usize, target),
+                MP3NAV_OK
+            );
+            assert_eq!(mp3nav_tell(s), target);
+            let got = c_all(s);
+            let want = &full[target as usize * ch..];
+            assert_eq!(got.len(), want.len());
+            let max_diff = got
+                .iter()
+                .zip(want)
+                .map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs())
+                .max()
+                .unwrap_or(0);
+            assert!(max_diff <= 1, "C indexed seek max_diff {max_diff}");
+
+            // Forward-only callbacks return MP3NAV_ERR_UNSUP.
+            let c_fwd = Cur::new(&data);
+            let cb_fwd = forward_only();
+            let mut m2 = memory(8192);
+            let (r2, s2) = open_cb(&mut m2, &c_fwd, &cb_fwd);
+            assert_eq!(r2, MP3NAV_OK);
+            assert_eq!(mp3nav_build_index(s2, entries.as_mut_ptr(), 32), MP3NAV_ERR_UNSUP);
+            assert_eq!(
+                mp3nav_seek_indexed(s2, entries.as_ptr(), cnt as usize, 1000),
+                MP3NAV_ERR_UNSUP
+            );
         }
     }
 }

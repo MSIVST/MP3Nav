@@ -12,15 +12,7 @@ GCC = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm
 OBJCOPY = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-objcopy.exe'
 NM = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-nm.exe'
 
-inc = HERE / 'include'
-inc.mkdir(parents=True, exist_ok=True)
-for src_name, dst_names in [
-    ('mp3nav_rs.h', ['mp3nav.h', 'mp3nav_rs.h']),
-    ('mp3nav_rs_onstack.h', ['mp3nav_onstack.h', 'mp3nav_rs_onstack.h']),
-]:
-    data = (RS / 'crates/mp3nav-ffi/include' / src_name).read_bytes()
-    for d in dst_names:
-        (inc / d).write_bytes(data)
+inc = RS / 'crates/mp3nav-ffi/include'
 
 cf = ['-mcpu=arm1176jzf-s', '-mfloat-abi=soft', '-mthumb', '-mno-unaligned-access', '-Os',
       '-ffunction-sections', '-fdata-sections']

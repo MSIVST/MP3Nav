@@ -40,6 +40,7 @@ fn hdr(version: Version, sample_rate: u32, kbps: u32, mode: Mode) -> Header {
         padding: false,
         mode,
         mode_extension: 0,
+        emphasis: 0,
         frame_len: 0,
     }
 }

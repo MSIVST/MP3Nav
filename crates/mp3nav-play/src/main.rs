@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mp3nav_core::stream::Stream;
+use mp3nav_core::stream::{DeemphasisMode, Stream};
 
 use crate::audio::AudioOut;
 use crate::console::{ConsoleGuard, KeyAction};
@@ -23,6 +23,19 @@ use crate::source::InputSource;
 use crate::ui::{UiState, WaveMode};
 
 pub(crate) const STREAM_WIN_LEN: usize = 32 * 1024;
+
+#[derive(Clone, Copy)]
+struct DecodeOpts {
+    plc: bool,
+    deemphasis: DeemphasisMode,
+}
+
+impl DecodeOpts {
+    fn apply(self, stream: &mut Stream) {
+        stream.set_plc(self.plc);
+        stream.set_deemphasis(self.deemphasis);
+    }
+}
 
 struct CliArgs {
     inputs: Vec<PathBuf>,
@@ -36,8 +49,21 @@ struct CliArgs {
     volume: u8,
     start_secs: Option<f64>,
     wave_mode: WaveMode,
+    decode: DecodeOpts,
     ascii_only: bool,
     show_help: bool,
+}
+
+fn parse_deemphasis_mode(raw: &str) -> Result<DeemphasisMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(DeemphasisMode::Auto),
+        "off" | "none" => Ok(DeemphasisMode::Off),
+        "5015" | "50/15" | "cd" => Ok(DeemphasisMode::Force5015),
+        "j17" | "ccitt" => Ok(DeemphasisMode::ForceJ17),
+        _ => Err(format!(
+            "invalid --deemphasis mode: '{raw}' (expected auto|off|5015|j17)"
+        )),
+    }
 }
 
 /// Parse time offset as `SS[.fff]`, `MM:SS[.fff]`, or `HH:MM:SS[.fff]`.
@@ -83,6 +109,10 @@ fn parse_args() -> Result<CliArgs, String> {
         volume: 100,
         start_secs: None,
         wave_mode: WaveMode::Scope,
+        decode: DecodeOpts {
+            plc: false,
+            deemphasis: DeemphasisMode::Auto,
+        },
         ascii_only: false,
         show_help: false,
     };
@@ -121,6 +151,19 @@ fn parse_args() -> Result<CliArgs, String> {
                 }
                 "--ascii" => {
                     cli.ascii_only = true;
+                    continue;
+                }
+                "--plc" => {
+                    cli.decode.plc = true;
+                    continue;
+                }
+                "--deemphasis" | "--deemph" => {
+                    let Some(val) = args.next() else {
+                        return Err(
+                            "missing mode after --deemphasis (auto|off|5015|j17)".to_string(),
+                        );
+                    };
+                    cli.decode.deemphasis = parse_deemphasis_mode(&val.to_string_lossy())?;
                     continue;
                 }
                 "--volume" | "--vol" => {
@@ -228,6 +271,9 @@ fn print_usage() {
         "  -w, --wav <file|-> Decode first input to 16-bit PCM WAV ('-' writes to stdout)\n",
         "  -s, --stdout       Decode input(s) to raw 16-bit LE PCM (s16le) on stdout\n",
         "  -R, --remote       Interactive stdin/stdout remote-control mode\n",
+        "      --plc          Enable packet-loss concealment (ramp/mute) on dropped frames\n",
+        "      --deemphasis <mode>\n",
+        "                     De-emphasis filter: auto (default), off, 5015, j17\n",
         "      --ascii        Use strict 7-bit ASCII UI and text transliteration\n",
         "  -h, --help         Show this help\n",
         "\n",
@@ -588,6 +634,7 @@ fn run_wav_export(
     output: &Path,
     volume_pct: u8,
     start_secs: Option<f64>,
+    decode: DecodeOpts,
     quiet: bool,
 ) -> Result<(), String> {
     console::install_ctrl_handler();
@@ -598,6 +645,7 @@ fn run_wav_export(
     stream
         .open(&mut win, &mut src)
         .map_err(|e| format!("{}: failed to open MPEG stream ({e:?})", input.display()))?;
+    decode.apply(&mut stream);
 
     let start_sample = apply_start_seek(&mut stream, &mut win, &mut src, start_secs)?;
     let rate = stream.rate();
@@ -722,6 +770,7 @@ fn run_stdout_pcm(
     playlist: &[PathBuf],
     volume_pct: u8,
     start_secs: Option<f64>,
+    decode: DecodeOpts,
     quiet: bool,
 ) -> Result<(), String> {
     console::install_ctrl_handler();
@@ -741,6 +790,7 @@ fn run_stdout_pcm(
         stream
             .open(&mut win, &mut src)
             .map_err(|e| format!("{}: failed to open MPEG stream ({e:?})", path.display()))?;
+        decode.apply(&mut stream);
         if idx == 0 {
             apply_start_seek(&mut stream, &mut win, &mut src, start_secs)?;
         }
@@ -813,6 +863,7 @@ fn play_playlist_quiet(
     looping: bool,
     volume_pct: u8,
     start_secs: Option<f64>,
+    decode: DecodeOpts,
 ) -> Result<(), String> {
     console::install_ctrl_handler();
     let mut win = vec![0u8; STREAM_WIN_LEN];
@@ -842,6 +893,7 @@ fn play_playlist_quiet(
             track_idx += 1;
             continue;
         }
+        decode.apply(&mut stream);
         if first_track {
             apply_start_seek(&mut stream, &mut win, &mut src, start_secs)?;
             first_track = false;
@@ -917,6 +969,7 @@ fn play_playlist(
     initial_volume: u8,
     start_secs: Option<f64>,
     initial_wave_mode: WaveMode,
+    decode: DecodeOpts,
 ) -> Result<(), String> {
     let stdin_is_audio = playlist.iter().any(|p| p == Path::new("-"));
     let console = ConsoleGuard::enter(stdin_is_audio);
@@ -962,6 +1015,7 @@ fn play_playlist(
             track_idx += 1;
             continue;
         }
+        decode.apply(&mut stream);
 
         let mut track_start_sample: u64 = 0;
         if first_track {
@@ -1400,7 +1454,13 @@ fn main() -> ExitCode {
     }
 
     if cli.stdout_pcm {
-        return match run_stdout_pcm(&playlist, cli.volume, cli.start_secs, cli.quiet) {
+        return match run_stdout_pcm(
+            &playlist,
+            cli.volume,
+            cli.start_secs,
+            cli.decode,
+            cli.quiet,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -1410,7 +1470,14 @@ fn main() -> ExitCode {
     }
 
     if let Some(wav_path) = cli.wav_out.as_deref() {
-        return match run_wav_export(&playlist[0], wav_path, cli.volume, cli.start_secs, cli.quiet) {
+        return match run_wav_export(
+            &playlist[0],
+            wav_path,
+            cli.volume,
+            cli.start_secs,
+            cli.decode,
+            cli.quiet,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -1420,7 +1487,13 @@ fn main() -> ExitCode {
     }
 
     let play_res = if cli.quiet {
-        play_playlist_quiet(&playlist, cli.looping, cli.volume, cli.start_secs)
+        play_playlist_quiet(
+            &playlist,
+            cli.looping,
+            cli.volume,
+            cli.start_secs,
+            cli.decode,
+        )
     } else {
         play_playlist(
             &playlist,
@@ -1429,6 +1502,7 @@ fn main() -> ExitCode {
             cli.volume,
             cli.start_secs,
             cli.wave_mode,
+            cli.decode,
         )
     };
     match play_res {

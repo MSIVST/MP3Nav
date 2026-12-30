@@ -7,10 +7,22 @@ pub mod window;
 pub mod xing;
 
 use crate::decoder::Decoder;
-use crate::header::{Header, compatible, find_frame, parse_header};
+pub use crate::deemphasis::DeemphasisMode;
+use crate::header::{Header, Layer, compatible, find_frame, parse_header};
 use source::Source;
 use window::Window;
 use xing::Xing;
+
+/// One checkpoint in a caller-allocated VBR frame index (`Stream::build_index` /
+/// `Stream::seek_indexed`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeekEntry {
+    /// Byte offset of the audio frame header in the source.
+    pub offset: u64,
+    /// Zero-based audio frame index (`decoded_sample = frame * spf`).
+    pub frame: u64,
+}
 
 /// Why a stream call failed (C values: -1, -2, -3, -4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +90,8 @@ pub struct Stream {
     pcm_n: u32,
     /// The first frame's header bytes: what later frames must be compatible with.
     first: [u8; 4],
+    /// Last output sample per channel before packet-loss concealment (`plc_enabled != 0`).
+    plc_last: [i16; 2],
     state: u8,
     channels: u8,
     has_tag: u8,
@@ -88,6 +102,17 @@ pub struct Stream {
     /// 1 from a seek's decoder reset until the first frame decodes: frames dropped meanwhile are
     /// starved by the reset, not damaged, and are not counted (SPEC 6.1, R25).
     reset: u8,
+    /// 1 once at least one frame has decoded (or after a non-zero seek); while 0, initial
+    /// reservoir-starved Layer III frames emit silence instead of dropping the timeline slot.
+    seen_good: u8,
+    /// 1 when optional packet-loss concealment (PLC) is enabled on dropped/cut frames.
+    plc_enabled: u8,
+    /// Consecutive dropped/concealed frames while PLC is active (saturates at 255).
+    plc_dropped: u8,
+    /// 1 when the next valid decoded frame should ramp in smoothly after PLC concealment.
+    plc_fade_in: u8,
+    /// 1 when the previous step skipped an incompatible frame and the next frame must confirm.
+    need_confirm: u8,
     /// The current call's work, apart from what the window and the zero-run scan count
     /// (`work` feature; `Stream::work`).
     #[cfg(feature = "work")]
@@ -118,6 +143,7 @@ impl Default for Stream {
             pcm_at: 0,
             pcm_n: 0,
             first: [0; 4],
+            plc_last: [0; 2],
             state: CLOSED,
             channels: 0,
             has_tag: 0,
@@ -126,6 +152,11 @@ impl Default for Stream {
             duration_kind: DURATION_NONE,
             done: 0,
             reset: 0,
+            seen_good: 0,
+            plc_enabled: 0,
+            plc_dropped: 0,
+            plc_fade_in: 0,
+            need_confirm: 0,
             #[cfg(feature = "work")]
             work: crate::work::Work::default(),
         }
@@ -136,6 +167,8 @@ impl Default for Stream {
 enum Located {
     /// A frame of this length starts the window and fits in it.
     Frame(usize),
+    /// An incompatible frame was skipped and should be concealed (only when PLC is enabled).
+    Incompatible,
     /// A frame starts the window but the input or the audio range ends inside it.
     Cut,
     /// No more frames.
@@ -484,16 +517,53 @@ impl Stream {
     #[optimize(size)]
     fn clear(&mut self) {
         self.dec.reset();
+        self.dec.set_deemphasis(DeemphasisMode::Auto);
         self.window = Window::default();
         self.xing = Xing::default();
         (self.tag_off, self.audio_start, self.audio_end) = (0, 0, 0);
         (self.lo, self.hi, self.start, self.decoded, self.next) = (0, 0, 0, 0, 0);
         self.duration = 0;
         (self.rate, self.spf, self.mean_bitrate, self.skipped) = (0, 0, 0, 0);
-        (self.pcm_at, self.pcm_n, self.first) = (0, 0, [0; 4]);
+        (self.pcm_at, self.pcm_n, self.first, self.plc_last) = (0, 0, [0; 4], [0; 2]);
         (self.state, self.channels, self.has_tag, self.cbr) = (CLOSED, 0, 0, 0);
         (self.joined, self.duration_kind, self.done, self.reset) = (0, DURATION_NONE, 0, 0);
+        (
+            self.seen_good,
+            self.plc_enabled,
+            self.plc_dropped,
+            self.plc_fade_in,
+            self.need_confirm,
+        ) = (0, 0, 0, 0, 0);
         self.runs.clear();
+    }
+
+    /// Enables or disables optional packet-loss concealment (PLC) for damaged, incompatible or
+    /// truncated frames. Default is `false` (off). Persists across `seek`; reset by `open`.
+    #[optimize(size)]
+    pub fn set_plc(&mut self, enable: bool) {
+        self.plc_enabled = u8::from(enable);
+        if !enable {
+            self.plc_dropped = 0;
+            self.plc_fade_in = 0;
+            self.plc_last = [0; 2];
+        }
+    }
+
+    /// Whether optional packet-loss concealment (PLC) is enabled.
+    pub fn plc(&self) -> bool {
+        self.plc_enabled != 0
+    }
+
+    /// Sets the de-emphasis filter mode (`Auto`, `Off`, `Force5015`, or `ForceJ17`).
+    /// Default is `Auto`. Persists across `seek`; reset by `open`.
+    #[optimize(size)]
+    pub fn set_deemphasis(&mut self, mode: DeemphasisMode) {
+        self.dec.set_deemphasis(mode);
+    }
+
+    /// Current de-emphasis filter mode.
+    pub fn deemphasis(&self) -> DeemphasisMode {
+        self.dec.deemphasis()
     }
 
     /// Moves the source and the window to `pos`, forgetting the zero runs.
@@ -524,6 +594,171 @@ impl Stream {
         self.goto(0, src).then_some(total)
     }
 
+    /// Walks frames inside an unsync-free ID3v2 tag starting at the window's front, returning
+    /// the first valid `iTunSMPB` `COMM`/`COM` frame (if any) and consuming the entire tag.
+    /// Non-`COMM` frames and frames larger than 512 bytes are skipped via `Window::skip`, keeping
+    /// compaction bounded (`h < 512 << W`, so `moved <= B / 7`, within `Work::check`).
+    #[inline(never)]
+    #[optimize(size)]
+    fn scan_id3v2_itunsmpb(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        hdr: tags::Id3v2Header,
+    ) -> Result<Option<tags::ItunSmpb>, StreamError> {
+        // Tag-level unsynchronisation: skip whole tag without decoding frame bodies.
+        if hdr.flags & 0x80 != 0 {
+            return if self.window.skip(hdr.total_len(), win, src) {
+                Ok(None)
+            } else {
+                Err(StreamError::Format)
+            };
+        }
+        self.window.consume(10);
+        let mut rem = hdr.body_len;
+        let mut found = None;
+
+        // Optional extended header (ID3v2.3 / ID3v2.4, flag 0x40).
+        if hdr.flags & 0x40 != 0 && hdr.version >= 3 {
+            if rem < 4 {
+                return if self
+                    .window
+                    .skip(rem.saturating_add(hdr.footer_len), win, src)
+                {
+                    Ok(None)
+                } else {
+                    Err(StreamError::Format)
+                };
+            }
+            if self.window.data(win).len() < 4 {
+                self.window.fill(win, src);
+            }
+            let Some(eb) = self
+                .window
+                .data(win)
+                .get(..4)
+                .and_then(|w| <[u8; 4]>::try_from(w).ok())
+            else {
+                return Err(StreamError::Format);
+            };
+            let ext = if hdr.version == 3 {
+                Some(u64::from(u32::from_be_bytes(eb)).saturating_add(4))
+            } else if eb.iter().all(|&b| b < 0x80) {
+                let sz = (u64::from(eb[0]) << 21)
+                    | (u64::from(eb[1]) << 14)
+                    | (u64::from(eb[2]) << 7)
+                    | u64::from(eb[3]);
+                (sz >= 6).then_some(sz)
+            } else {
+                None
+            };
+            match ext {
+                Some(e) if e <= rem => {
+                    if !self.window.skip(e, win, src) {
+                        return Err(StreamError::Format);
+                    }
+                    rem -= e;
+                }
+                _ => {
+                    return if self
+                        .window
+                        .skip(rem.saturating_add(hdr.footer_len), win, src)
+                    {
+                        Ok(None)
+                    } else {
+                        Err(StreamError::Format)
+                    };
+                }
+            }
+        }
+
+        let (fhdr_len, id_len) = if hdr.version == 2 { (6usize, 3usize) } else { (10, 4) };
+        while rem >= fhdr_len as u64 {
+            if self.window.data(win).len() < fhdr_len {
+                self.window.fill(win, src);
+            }
+            let data = self.window.data(win);
+            if data.len() < fhdr_len {
+                return Err(StreamError::Format);
+            }
+            let mut fhdr = [0u8; 10];
+            for (d, &s) in fhdr.iter_mut().zip(data.iter()).take(fhdr_len) {
+                *d = s;
+            }
+            let valid_id = fhdr
+                .get(..id_len)
+                .is_some_and(|id| id.iter().all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit()));
+            if !valid_id {
+                break;
+            }
+            let fsize = match hdr.version {
+                2 => Some(
+                    (u64::from(fhdr[3]) << 16) | (u64::from(fhdr[4]) << 8) | u64::from(fhdr[5]),
+                ),
+                3 => Some(u64::from(u32::from_be_bytes([
+                    fhdr[4], fhdr[5], fhdr[6], fhdr[7],
+                ]))),
+                _ => {
+                    let sb = [fhdr[4], fhdr[5], fhdr[6], fhdr[7]];
+                    if sb.iter().all(|&b| b < 0x80) {
+                        Some(
+                            (u64::from(sb[0]) << 21)
+                                | (u64::from(sb[1]) << 14)
+                                | (u64::from(sb[2]) << 7)
+                                | u64::from(sb[3]),
+                        )
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(fsize) = fsize.filter(|&s| s > 0 && s <= rem - fhdr_len as u64) else {
+                break;
+            };
+            self.window.consume(fhdr_len);
+            rem -= fhdr_len as u64;
+
+            let is_comm = if hdr.version == 2 {
+                fhdr.get(..3) == Some(b"COM".as_slice())
+            } else {
+                fhdr.get(..4) == Some(b"COMM".as_slice())
+            };
+            let (skip_frame, dli) = match hdr.version {
+                3 => (fhdr[9] & 0xC0 != 0, 0usize),
+                4 => (fhdr[9] & 0x0E != 0, if fhdr[9] & 0x01 != 0 { 4 } else { 0 }),
+                _ => (false, 0),
+            };
+            if is_comm && !skip_frame && fsize <= 512 && fsize > dli as u64 {
+                let n = fsize as usize;
+                if self.window.data(win).len() < n {
+                    self.window.fill(win, src);
+                }
+                let data = self.window.data(win);
+                if data.len() < n {
+                    return Err(StreamError::Format);
+                }
+                if let Some(body) = data.get(dli..n) {
+                    found = tags::parse_itunsmpb_comm(body);
+                }
+                self.window.consume(n);
+                rem -= fsize;
+                if found.is_some() {
+                    break;
+                }
+            } else {
+                if !self.window.skip(fsize, win, src) {
+                    return Err(StreamError::Format);
+                }
+                rem -= fsize;
+            }
+        }
+        let left = rem.saturating_add(hdr.footer_len);
+        if left > 0 && !self.window.skip(left, win, src) {
+            return Err(StreamError::Format);
+        }
+        Ok(found)
+    }
+
     #[optimize(size)]
     fn open_stream(&mut self, win: &mut [u8], src: &mut dyn Source) -> Result<(), StreamError> {
         let file_len = src.len().filter(|_| src.seek(0));
@@ -539,15 +774,18 @@ impl Stream {
             audio_end = Some(len - tags).filter(|&e| e != len);
         }
 
-        // 1. ID3v2 tags, any number in a row.
+        // 1. ID3v2 tags, any number in a row; also scan for Apple iTunSMPB gapless comment.
+        let mut itunsmpb = None;
         loop {
             if self.window.data(win).len() < 10 {
                 self.window.fill(win, src);
             }
-            let Some(n) = tags::id3v2_len(self.window.data(win)) else {
+            let Some(hdr) = tags::id3v2_header(self.window.data(win)) else {
                 break;
             };
-            if !self.window.skip(n, win, src) {
+            if itunsmpb.is_none() {
+                itunsmpb = self.scan_id3v2_itunsmpb(win, src, hdr)?;
+            } else if !self.window.skip(hdr.total_len(), win, src) {
                 return Err(StreamError::Format);
             }
         }
@@ -575,7 +813,7 @@ impl Stream {
             return Err(StreamError::Format);
         };
         self.audio_end = file_len.map_or(0, |len| end.unwrap_or(len));
-        self.open_first_frame(win, src, flen, file_len.is_some())
+        self.open_first_frame(win, src, flen, file_len.is_some(), itunsmpb)
     }
 
     /// Open steps 3-6 once the first frame, `flen` bytes at the window's start, is found.
@@ -586,6 +824,7 @@ impl Stream {
         src: &mut dyn Source,
         flen: usize,
         seekable: bool,
+        itunsmpb: Option<tags::ItunSmpb>,
     ) -> Result<(), StreamError> {
         let data = self.window.data(win);
         let (Some(first), Some(frame)) = (
@@ -691,22 +930,29 @@ impl Stream {
             }
         }
 
-        // Gapless trim and duration.
+        // Gapless trim and duration. LAME tag takes precedence over Apple iTunSMPB.
         let x = &self.xing;
         self.lo = skip;
         self.start = skip;
         self.hi = u64::MAX;
-        if frames > 0 && self.joined == 0 {
+        if lame && frames > 0 && self.joined == 0 {
             let total = frames.saturating_mul(spf);
-            if lame {
-                self.hi = total
-                    .saturating_add(DECODER_DELAY)
-                    .saturating_sub(u64::from(x.padding));
-            }
-            self.duration = match lame {
-                true => self.hi.min(total).saturating_sub(skip),
-                false => total,
-            };
+            self.hi = total
+                .saturating_add(DECODER_DELAY)
+                .saturating_sub(u64::from(x.padding));
+            self.duration = self.hi.min(total).saturating_sub(skip);
+            self.duration_kind = DURATION_EXACT;
+        } else if let Some(itun) =
+            itunsmpb.filter(|_| !lame && self.joined == 0 && h.layer == Layer::III)
+        {
+            self.lo = u64::from(itun.delay).saturating_add(DECODER_DELAY);
+            self.start = self.lo;
+            self.hi = self.lo.saturating_add(itun.length);
+            self.duration = itun.length;
+            self.duration_kind = DURATION_EXACT;
+        } else if frames > 0 && self.joined == 0 {
+            let total = frames.saturating_mul(spf);
+            self.duration = total;
             self.duration_kind = DURATION_EXACT;
         } else if seekable && self.mean_bitrate > 0 {
             let bytes = self.audio_end.saturating_sub(self.audio_start);
@@ -798,11 +1044,14 @@ impl Stream {
                 self.window.consume(h.frame_len);
                 self.dec.drop_reservoir();
                 self.skipped = self.skipped.saturating_add(1);
-                self.drop_slot();
                 #[cfg(feature = "work")]
                 {
                     self.work.frames += 1;
                 }
+                if self.plc_enabled != 0 && self.reset == 0 {
+                    return Located::Incompatible;
+                }
+                self.drop_slot();
                 // Skipped non-zero bytes: the next frame needs confirming (SPEC "After junk").
                 junk = true;
                 continue;
@@ -897,11 +1146,20 @@ impl Stream {
     /// Decodes or drops the next frame; sets `done` at the end.
     #[inline(never)]
     fn step(&mut self, win: &mut [u8], src: &mut dyn Source) {
-        match self.locate(win, src, false, false) {
+        let after_junk = self.need_confirm != 0;
+        self.need_confirm = 0;
+        match self.locate(win, src, false, after_junk) {
             Located::End => self.done = 1,
             Located::Cut => {
                 self.skipped = self.skipped.saturating_add(1);
+                if self.plc_enabled != 0 && self.reset == 0 {
+                    self.conceal_frame();
+                }
                 self.done = 1;
+            }
+            Located::Incompatible => {
+                self.need_confirm = 1;
+                self.conceal_frame();
             }
             Located::Frame(len) => {
                 let Some(frame) = self.window.data(win).get(..len) else {
@@ -917,14 +1175,100 @@ impl Stream {
                 }
                 self.window.consume(len.max(1));
                 match d.result {
-                    Ok((n, _)) => self.frame_decoded(n as u64),
+                    Ok((n, _)) => {
+                        self.seen_good = 1;
+                        if self.plc_enabled != 0 {
+                            self.plc_on_good(n);
+                        }
+                        self.frame_decoded(n as u64);
+                    }
                     Err(_) => {
                         if self.reset == 0 {
                             self.skipped = self.skipped.saturating_add(1);
                         }
-                        self.drop_slot();
+                        if self.seen_good == 0 && self.reset == 0 && self.dec.last_starved() {
+                            self.mute_frame();
+                            if self.plc_enabled != 0 {
+                                self.plc_fade_in = 1;
+                                self.plc_dropped = self.plc_dropped.saturating_add(1);
+                            }
+                        } else if self.plc_enabled != 0 && self.reset == 0 {
+                            self.conceal_frame();
+                        } else {
+                            self.drop_slot();
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    /// Emits a silent frame (used for initial mid-stream Layer III reservoir starvation so
+    /// frames 0..N before the reservoir fills stay aligned on the sample timeline).
+    #[inline(never)]
+    #[optimize(size)]
+    fn mute_frame(&mut self) {
+        let n = (self.spf as usize).min(PCM_SAMPLES);
+        let total = n.saturating_mul(usize::from(self.channels).max(1));
+        if let Some(buf) = self.pcm.get_mut(..total) {
+            buf.fill(0);
+        }
+        self.frame_decoded(u64::from(self.spf));
+    }
+
+    /// Optional PLC: smooth 256-sample decay from `plc_last` to silence on the first dropped
+    /// frame, then silence on consecutive dropped frames, keeping sample timing continuous.
+    #[inline(never)]
+    #[optimize(size)]
+    fn conceal_frame(&mut self) {
+        let n = (self.spf as usize).min(PCM_SAMPLES);
+        let ch = usize::from(self.channels).min(2);
+        let total = n.saturating_mul(ch);
+        if let Some(buf) = self.pcm.get_mut(..total) {
+            buf.fill(0);
+        }
+        if self.plc_dropped == 0 && ch > 0 {
+            let ramp = n.min(256);
+            for (i, frame) in self.pcm.chunks_exact_mut(ch).take(ramp).enumerate() {
+                let gain = 256 - i as i32;
+                for (c, s) in frame.iter_mut().enumerate() {
+                    if let Some(&last) = self.plc_last.get(c) {
+                        *s = ((i32::from(last) * gain) >> 8) as i16;
+                    }
+                }
+            }
+            self.plc_last = [0; 2];
+        }
+        self.plc_dropped = self.plc_dropped.saturating_add(1);
+        self.plc_fade_in = 1;
+        self.frame_decoded(u64::from(self.spf));
+    }
+
+    /// Optional PLC: ramps in a valid frame over 128 samples after concealment and updates
+    /// `plc_last` with its final sample per channel.
+    #[inline(never)]
+    #[optimize(size)]
+    fn plc_on_good(&mut self, n: usize) {
+        let ch = usize::from(self.channels).min(2);
+        if ch == 0 || n == 0 {
+            return;
+        }
+        if self.plc_fade_in != 0 {
+            let ramp = n.min(128);
+            for (i, frame) in self.pcm.chunks_exact_mut(ch).take(ramp).enumerate() {
+                let gain = i as i32;
+                for s in frame.iter_mut() {
+                    *s = ((i32::from(*s) * gain) >> 7) as i16;
+                }
+            }
+            self.plc_fade_in = 0;
+            self.plc_dropped = 0;
+        }
+        let last_off = (n - 1).saturating_mul(ch);
+        for c in 0..ch {
+            if let (Some(dst), Some(&src)) = (self.plc_last.get_mut(c), self.pcm.get(last_off + c))
+            {
+                *dst = src;
             }
         }
     }
@@ -996,8 +1340,15 @@ impl Stream {
         let sample = self.duration().map_or(sample, |d| sample.min(d));
         self.dec.reset();
         (self.pcm_at, self.pcm_n, self.done, self.reset) = (0, 0, 0, 1);
+        (
+            self.plc_dropped,
+            self.plc_fade_in,
+            self.need_confirm,
+            self.plc_last,
+        ) = (0, 0, 0, [0; 2]);
         if sample == 0 {
             self.reset = 0;
+            self.seen_good = 0;
             // Back to the state just after open.
             if !self.goto(self.audio_start, src) {
                 return Err(StreamError::Decode);
@@ -1005,6 +1356,7 @@ impl Stream {
             (self.decoded, self.next, self.start, self.skipped) = (0, 0, self.lo, 0);
             return Ok(());
         }
+        self.seen_good = 1;
         let spf = u64::from(self.spf).max(1);
         let t = sample.saturating_add(self.lo);
         let off = self.map_offset(t.saturating_sub(spf.saturating_mul(10)));
@@ -1033,6 +1385,305 @@ impl Stream {
             }
         }
         // The pre-roll's frames are not counted, nor is any of its output kept.
+        self.skipped = counted;
+        (self.pcm_at, self.pcm_n) = (0, 0);
+        self.next = self.decoded.max(t);
+        Ok(())
+    }
+
+    /// Header-only scan for the next compatible frame in `audio_start..audio_end`, without
+    /// touching `dec` or `skipped`. Returns `Some((offset, frame_len))` or `None` at the end.
+    #[inline(never)]
+    #[optimize(size)]
+    fn next_index_frame(&mut self, win: &mut [u8], src: &mut dyn Source) -> Option<(u64, usize)> {
+        let first_h = parse_header(self.first).ok()?;
+        let mut junk = false;
+        loop {
+            if !junk {
+                if self.window.data(win).len() < 4 {
+                    self.window.fill(win, src);
+                }
+                let data = self.window.data(win);
+                if let Some(w) = data.get(..4).and_then(|b| <[u8; 4]>::try_from(b).ok())
+                    && let Ok(h) = parse_header(w)
+                    && compatible(&first_h, &h)
+                {
+                    let pos = self.window.pos();
+                    if pos.saturating_add(h.frame_len as u64) <= self.audio_end {
+                        #[cfg(feature = "work")]
+                        {
+                            self.work.frames += 1;
+                        }
+                        return Some((pos, h.frame_len));
+                    }
+                    return None;
+                }
+            }
+            if self.window.data(win).len() < LOOKAHEAD {
+                self.window.fill(win, src);
+            }
+            let data = self.window.data(win);
+            let Some((at, h)) = find_frame(data) else {
+                let end = data.len() <= 3;
+                let n = if end { data.len() } else { data.len() - 3 };
+                #[cfg(feature = "work")]
+                self.count_search(data.len().saturating_sub(3), data.get(..n).unwrap_or(&[]));
+                if data.get(..n).is_some_and(|s| s.iter().any(|&b| b != 0)) {
+                    junk = true;
+                }
+                self.window.consume(n);
+                if end {
+                    return None;
+                }
+                continue;
+            };
+            #[cfg(feature = "work")]
+            self.count_search(at + 1, data.get(..at).unwrap_or(&[]));
+            if data.get(..at).is_some_and(|s| s.iter().any(|&b| b != 0)) {
+                junk = true;
+            }
+            self.window.consume(at);
+            if junk && !self.confirm(win, src, &h) {
+                #[cfg(feature = "work")]
+                {
+                    self.work.cands += 1;
+                }
+                self.window.consume(1);
+                continue;
+            }
+            let pos = self.window.pos();
+            if pos.saturating_add(h.frame_len as u64) > self.audio_end {
+                return None;
+            }
+            #[cfg(feature = "work")]
+            {
+                self.work.frames += 1;
+            }
+            if !compatible(&first_h, &h) {
+                if !self.window.skip(h.frame_len as u64, win, src) {
+                    return None;
+                }
+                junk = true;
+                continue;
+            }
+            return Some((pos, h.frame_len));
+        }
+    }
+
+    /// Scans frame headers from `audio_start` to `audio_end` into a caller-allocated `entries`
+    /// buffer (zero heap allocation). If the track has more frames than `entries.len()`, entries
+    /// are compacted in place by power-of-2 stride so the full file is covered uniformly.
+    ///
+    /// Upgrades `duration()` to `DURATION_EXACT` using the exact scanned frame count (respecting
+    /// active LAME/`iTunSMPB` trim), restores the stream position, and returns the number of
+    /// entries populated. Requires a seekable source (`Unsupported` on forward-only sources).
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn build_index(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        entries: &mut [SeekEntry],
+    ) -> Result<usize, StreamError> {
+        #[cfg(feature = "work")]
+        self.begin_work();
+        match self.state {
+            OPEN => {}
+            FAILED => return Err(StreamError::Decode),
+            _ => return Err(StreamError::Arg),
+        }
+        if win.len() < Self::MIN_WINDOW || entries.is_empty() {
+            return Err(StreamError::Arg);
+        }
+        if self.audio_end == 0 {
+            return Err(StreamError::Unsupported);
+        }
+        let at_start = self.decoded == 0
+            && self.pcm_at == 0
+            && self.pcm_n == 0
+            && self.done == 0
+            && self.next == 0;
+        let saved_tell = self.tell();
+        let saved_skipped = self.skipped;
+
+        self.window.set_limit(Some(self.audio_end));
+        if !self.goto(self.audio_start, src) {
+            self.state = FAILED;
+            return Err(StreamError::Decode);
+        }
+
+        let cap = entries.len();
+        let mut count = 0usize;
+        let mut mask: u64 = 0; // power-of-2 stride - 1 (0, 1, 3, 7, ...)
+        let mut frame_idx: u64 = 0;
+        while let Some((off, flen)) = self.next_index_frame(win, src) {
+            if frame_idx & mask == 0 {
+                if count == cap && cap >= 2 {
+                    let mut w = 0usize;
+                    let mut r = 0usize;
+                    while r < count {
+                        if let Some(&e) = entries.get(r)
+                            && let Some(dst) = entries.get_mut(w)
+                        {
+                            *dst = e;
+                        }
+                        w += 1;
+                        r += 2;
+                    }
+                    count = w;
+                    mask = (mask << 1) | 1;
+                }
+                if frame_idx & mask == 0 && count < cap {
+                    if let Some(dst) = entries.get_mut(count) {
+                        *dst = SeekEntry {
+                            offset: off,
+                            frame: frame_idx,
+                        };
+                    }
+                    count += 1;
+                }
+            }
+            frame_idx = frame_idx.saturating_add(1);
+            if !self.window.skip(flen as u64, win, src) {
+                break;
+            }
+        }
+
+        if frame_idx > 0 {
+            let total = frame_idx.saturating_mul(u64::from(self.spf));
+            self.duration = if self.hi != u64::MAX {
+                self.hi.min(total).saturating_sub(self.lo)
+            } else {
+                total.saturating_sub(self.lo)
+            };
+            self.duration_kind = DURATION_EXACT;
+        }
+
+        if at_start {
+            if !self.goto(self.audio_start, src) {
+                self.state = FAILED;
+                return Err(StreamError::Decode);
+            }
+        } else {
+            let r = self.seek_indexed_to(win, src, entries.get(..count).unwrap_or(&[]), saved_tell);
+            self.skipped = saved_skipped;
+            if let Err(e) = r {
+                self.state = FAILED;
+                return Err(e);
+            }
+        }
+        Ok(count)
+    }
+
+    /// Sample-exact seek using a VBR frame index built by `Stream::build_index`. Falls back to
+    /// `Stream::seek` when `index` is empty or `sample == 0`.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn seek_indexed(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        index: &[SeekEntry],
+        sample: u64,
+    ) -> Result<(), StreamError> {
+        #[cfg(feature = "work")]
+        self.begin_work();
+        match self.state {
+            OPEN => {}
+            FAILED => return Err(StreamError::Decode),
+            _ => return Err(StreamError::Arg),
+        }
+        if win.len() < Self::MIN_WINDOW {
+            return Err(StreamError::Arg);
+        }
+        if self.audio_end == 0 {
+            return Err(StreamError::Unsupported);
+        }
+        let r = if index.is_empty() || sample == 0 {
+            self.seek_to(win, src, sample)
+        } else {
+            self.seek_indexed_to(win, src, index, sample)
+        };
+        if r.is_err() {
+            self.state = FAILED;
+        }
+        r
+    }
+
+    #[inline(never)]
+    #[optimize(size)]
+    fn seek_indexed_to(
+        &mut self,
+        win: &mut [u8],
+        src: &mut dyn Source,
+        index: &[SeekEntry],
+        sample: u64,
+    ) -> Result<(), StreamError> {
+        let sample = self.duration().map_or(sample, |d| sample.min(d));
+        if sample == 0 {
+            return self.seek_to(win, src, 0);
+        }
+        self.dec.reset();
+        (self.pcm_at, self.pcm_n, self.done, self.reset) = (0, 0, 0, 1);
+        (
+            self.plc_dropped,
+            self.plc_fade_in,
+            self.need_confirm,
+            self.plc_last,
+        ) = (0, 0, 0, [0; 2]);
+        self.seen_good = 1;
+
+        let spf = u64::from(self.spf).max(1);
+        let t = sample.saturating_add(self.lo);
+        let target_frame = t / spf;
+        let want_frame = target_frame.saturating_sub(10);
+
+        // Panic-free binary search for the last entry with `entry.frame <= want_frame`.
+        let (mut lo, mut hi) = (0usize, index.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if index.get(mid).is_some_and(|e| e.frame <= want_frame) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let (start_off, mut cur_frame) = match lo.checked_sub(1).and_then(|i| index.get(i)) {
+            Some(e) if e.offset >= self.audio_start && e.offset <= self.audio_end => {
+                (e.offset, e.frame)
+            }
+            _ => (self.audio_start, 0),
+        };
+        if !self.goto(start_off, src) {
+            return Err(StreamError::Decode);
+        }
+        let counted = self.skipped;
+        self.start = t;
+
+        // Walk frame headers (no decoding) to reach `want_frame` exactly.
+        let mut eof_hit = false;
+        while cur_frame < want_frame {
+            let Some((_, flen)) = self.next_index_frame(win, src) else {
+                eof_hit = true;
+                break;
+            };
+            if !self.window.skip(flen as u64, win, src) {
+                eof_hit = true;
+                break;
+            }
+            cur_frame = cur_frame.saturating_add(1);
+        }
+
+        if eof_hit {
+            self.done = 1;
+            self.decoded = t.min(self.hi);
+        } else {
+            self.decoded = cur_frame.saturating_mul(spf);
+            self.done = 0;
+            while self.decoded.saturating_add(spf) <= t && self.done == 0 {
+                self.step(win, src);
+            }
+        }
         self.skipped = counted;
         (self.pcm_at, self.pcm_n) = (0, 0);
         self.next = self.decoded.max(t);

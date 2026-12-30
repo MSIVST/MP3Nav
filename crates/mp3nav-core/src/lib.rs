@@ -8,6 +8,7 @@
 pub mod bits;
 pub mod crc;
 pub mod decoder;
+pub mod deemphasis;
 mod fixed;
 pub mod header;
 pub mod l12;

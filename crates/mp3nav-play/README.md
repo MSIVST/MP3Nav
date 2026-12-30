@@ -32,6 +32,8 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release -p mp3n
 - `-w`, `--wav <file|->` — decode first input to 16-bit PCM WAV (`-` streams WAV to stdout)
 - `-s`, `--stdout` — decode input(s) to raw 16-bit signed LE interleaved PCM (`s16le`) on stdout
 - `-R`, `--remote` — interactive line-based stdin/stdout remote-control protocol (Windows)
+- `--plc` — enable optional packet-loss concealment (ramp-down / silence / ramp-in) on dropped frames
+- `--deemphasis <mode>` — de-emphasis filter mode: `auto` (default, follows header bits), `off`, `5015` (50/15 µs), or `j17` (CCITT J.17)
 - `--ascii` — force strict 7-bit ASCII UI and text transliteration (also `MP3NAV_ASCII=1`; `NO_COLOR` disables ANSI color)
 - `-h`, `--help` — show help
 

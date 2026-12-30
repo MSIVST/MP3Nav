@@ -22,6 +22,7 @@
 //! clears the Layer III overlap, so a Layer III frame after it starts the hybrid filter bank from
 //! silence.
 use crate::bits::{BitReader, WordReader, load_words};
+use crate::deemphasis::{Deemph, DeemphasisMode};
 use crate::header::{self, Header, Layer, Mode, Version};
 use crate::l3::reservoir::Reservoir;
 use crate::l3::scalefactors::{self, Scalefactors};
@@ -88,6 +89,12 @@ pub struct Decoder {
     /// Layer III: side information of the current frame. Kept in the state rather than a
     /// `frame_l3` local (plan 5): ~112 B live across the whole frame otherwise.
     si: sideinfo::SideInfo,
+    /// De-emphasis configuration and filter history (all-zero = Auto, cleared).
+    deemph: Deemph,
+    /// CRC status of the last decoded frame: 0 = none/unprotected/reset, 1 = bad, 2 = ok.
+    last_crc: u8,
+    /// 1 when the last `decode_frame` failed only due to Layer III bit-reservoir underflow.
+    last_starved: u8,
     /// The last `decode_frame` call's work (`work` feature).
     #[cfg(feature = "work")]
     counts: crate::work::Work,
@@ -113,6 +120,9 @@ impl Decoder {
             sf: [Scalefactors::default(); 2],
             side: Side::default(),
             si: sideinfo::SideInfo::default(),
+            deemph: Deemph::default(),
+            last_crc: 0,
+            last_starved: 0,
             #[cfg(feature = "work")]
             counts: crate::work::Work::default(),
         }
@@ -127,7 +137,7 @@ impl Decoder {
     }
 
     /// Drop the reservoir and the filter state (seek or stream change); the next frames that
-    /// reference earlier main data are `Bad`.
+    /// reference earlier main data are `Bad`. Preserves the configured de-emphasis mode.
     #[optimize(size)]
     pub fn reset(&mut self) {
         self.reservoir.reset();
@@ -135,6 +145,46 @@ impl Decoder {
         for s in &mut self.synth {
             s.reset();
         }
+        self.deemph.reset_state();
+        self.last_crc = 0;
+        self.last_starved = 0;
+    }
+
+    /// Sets the de-emphasis filter mode (`Auto`, `Off`, `Force5015`, or `ForceJ17`).
+    #[optimize(size)]
+    pub fn set_deemphasis(&mut self, mode: DeemphasisMode) {
+        self.deemph.set_mode(mode);
+    }
+
+    /// Current de-emphasis filter mode.
+    pub fn deemphasis(&self) -> DeemphasisMode {
+        self.deemph.mode()
+    }
+
+    /// CRC status of the last frame decoded by `decode_frame`:
+    /// `None` if unprotected, reset, or the last call did not decode a frame;
+    /// `Some(true)` if the CRC matched; `Some(false)` if the CRC failed.
+    pub fn last_crc(&self) -> Option<bool> {
+        match self.last_crc {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// True if the last `decode_frame` returned `Bad` solely because a valid Layer III frame
+    /// referenced more bit-reservoir bytes than were held (mid-stream start / underflow).
+    pub(crate) fn last_starved(&self) -> bool {
+        self.last_starved != 0
+    }
+
+    #[inline(always)]
+    fn record_crc(&mut self, crc: Option<bool>) {
+        self.last_crc = match crc {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
     }
 
     /// Drops only the bit reservoir (the stream layer calls it when it skips non-zero junk or an
@@ -147,6 +197,8 @@ impl Decoder {
     /// Decodes the first frame at or after `input[0]`, skipping the junk before it, into
     /// interleaved `pcm` (SPEC 6).
     pub fn decode_frame(&mut self, input: &[u8], pcm: &mut [i16]) -> Decode {
+        self.last_crc = 0;
+        self.last_starved = 0;
         let found = header::find_frame(input);
         // Bytes skipped: those before the frame, or with no sync all but the last 3 (which may
         // start a header).
@@ -315,6 +367,9 @@ impl Decoder {
         let mdb = parsed.as_ref().map_or(0, |s| s.main_data_begin as usize);
         let range = self.reservoir.push_frame(mdb, main);
         let (Ok(si), Some(range)) = (parsed, range) else {
+            if parsed.is_ok() {
+                self.last_starved = 1;
+            }
             return Err(DecodeError::Bad);
         };
         self.si = si;
@@ -397,7 +452,11 @@ impl Decoder {
             overlap[1].as_flattened_mut().fill(0);
             synth[1].reset();
         }
-        Ok((samples, frame_info(h, header::crc_ok(frame, h))))
+        self.deemph
+            .process(h.emphasis, h.sample_rate, nch, pcm, samples);
+        let crc = header::crc_ok(frame, h);
+        self.record_crc(crc);
+        Ok((samples, frame_info(h, crc)))
     }
 
     /// A Layer I or II frame (SPEC 4.3, 7): 12 granules of 1 (Layer I) or 3 (Layer II) slots of
@@ -450,6 +509,9 @@ impl Decoder {
             // A stereo frame after mono ones starts channel 1 from silence.
             synth[1].reset();
         }
+        self.deemph
+            .process(h.emphasis, h.sample_rate, nch, pcm, samples);
+        self.record_crc(parsed.crc_ok);
         Ok((samples, frame_info(h, parsed.crc_ok)))
     }
 }

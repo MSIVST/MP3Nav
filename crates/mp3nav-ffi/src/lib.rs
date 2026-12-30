@@ -14,6 +14,7 @@ use core::ffi::{c_int, c_long, c_ulong, c_void};
 use core::{ptr, slice};
 
 use mp3nav_core::decoder::{DecodeError, Decoder};
+use mp3nav_core::deemphasis::DeemphasisMode;
 
 pub mod stream;
 
@@ -21,6 +22,11 @@ pub const MP3NAV_FRAME_TRUNCATED: c_int = -1;
 pub const MP3NAV_FRAME_BAD: c_int = -2;
 pub const MP3NAV_FRAME_SMALLBUF: c_int = -3;
 pub const MP3NAV_FRAME_ARG: c_int = -4;
+
+pub const MP3NAV_DEEMPH_AUTO: c_int = 0;
+pub const MP3NAV_DEEMPH_OFF: c_int = 1;
+pub const MP3NAV_DEEMPH_5015: c_int = 2;
+pub const MP3NAV_DEEMPH_J17: c_int = 3;
 
 /// `mp3nav_frame_info` of the C header.
 #[repr(C)]
@@ -78,6 +84,50 @@ pub unsafe extern "C" fn mp3nav_frame_reset(d: *mut Decoder) {
             d.reset();
         }
     }
+}
+
+/// CRC check status of the last frame decoded: `1` = OK, `0` = mismatch, `-1` = unprotected,
+/// reset, or null/misaligned `d`.
+///
+/// # Safety
+/// `d` is null or a decoder returned by `mp3nav_frame_init`.
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_frame_last_crc(d: *const Decoder) -> c_int {
+    if !d.is_aligned() {
+        return -1;
+    }
+    // SAFETY: a non-null, aligned `d` is a decoder from mp3nav_frame_init (caller contract).
+    let Some(d) = (unsafe { d.as_ref() }) else {
+        return -1;
+    };
+    match d.last_crc() {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// Sets the de-emphasis filter mode (`MP3NAV_DEEMPH_*`). Returns `0` on success or
+/// `MP3NAV_FRAME_ARG` if `d` is null/misaligned or `mode` is invalid.
+///
+/// # Safety
+/// `d` is null or a decoder returned by `mp3nav_frame_init`.
+#[unsafe(no_mangle)]
+#[optimize(size)]
+pub unsafe extern "C" fn mp3nav_frame_set_deemphasis(d: *mut Decoder, mode: c_int) -> c_int {
+    if !d.is_aligned() {
+        return MP3NAV_FRAME_ARG;
+    }
+    let Some(mode) = u8::try_from(mode).ok().and_then(DeemphasisMode::from_u8) else {
+        return MP3NAV_FRAME_ARG;
+    };
+    // SAFETY: a non-null, aligned `d` is a decoder from mp3nav_frame_init (caller contract).
+    let Some(d) = (unsafe { d.as_mut() }) else {
+        return MP3NAV_FRAME_ARG;
+    };
+    d.set_deemphasis(mode);
+    0
 }
 
 /// Decodes the first frame at or after `input` (SPEC 6). Returns samples per channel, or a
@@ -487,6 +537,66 @@ mod tests {
                 MP3NAV_FRAME_ARG
             );
             assert_eq!(used, 0);
+        }
+    }
+
+    #[test]
+    fn frame_last_crc_and_deemphasis_c_api() {
+        let mut m = memory();
+        let d = unsafe { mp3nav_frame_init(m.as_mut_ptr().cast(), MEMSIZE) };
+        let mut prot = fixture("m1_cbr128_crc_tone.mp3");
+        let mut pcm = vec![0i16; 2 * 1152];
+        let mut used = 0usize;
+        unsafe {
+            assert_eq!(mp3nav_frame_last_crc(ptr::null()), -1);
+            assert_eq!(mp3nav_frame_last_crc(d), -1);
+            let n = mp3nav_frame_decode(
+                d,
+                prot.as_ptr(),
+                prot.len(),
+                &mut used,
+                pcm.as_mut_ptr(),
+                pcm.len(),
+                ptr::null_mut(),
+            );
+            assert!(n > 0);
+            assert_eq!(mp3nav_frame_last_crc(d), 1);
+
+            // Corrupt stored CRC byte: frame still decodes, last_crc reports 0.
+            prot[4] ^= 0xFF;
+            mp3nav_frame_reset(d);
+            assert_eq!(mp3nav_frame_last_crc(d), -1);
+            let n2 = mp3nav_frame_decode(
+                d,
+                prot.as_ptr(),
+                prot.len(),
+                &mut used,
+                pcm.as_mut_ptr(),
+                pcm.len(),
+                ptr::null_mut(),
+            );
+            assert!(n2 > 0);
+            assert_eq!(mp3nav_frame_last_crc(d), 0);
+
+            // De-emphasis mode argument validation and Force5015 effect.
+            assert_eq!(mp3nav_frame_set_deemphasis(ptr::null_mut(), MP3NAV_DEEMPH_OFF), MP3NAV_FRAME_ARG);
+            assert_eq!(mp3nav_frame_set_deemphasis(d, -1), MP3NAV_FRAME_ARG);
+            assert_eq!(mp3nav_frame_set_deemphasis(d, 4), MP3NAV_FRAME_ARG);
+            assert_eq!(mp3nav_frame_set_deemphasis(d, MP3NAV_DEEMPH_5015), 0);
+            let mut pcm_de = vec![0i16; 2 * 1152];
+            mp3nav_frame_reset(d);
+            let n3 = mp3nav_frame_decode(
+                d,
+                prot.as_ptr(),
+                prot.len(),
+                &mut used,
+                pcm_de.as_mut_ptr(),
+                pcm_de.len(),
+                ptr::null_mut(),
+            );
+            assert_eq!(n3, n2);
+            assert_ne!(pcm[..n2 as usize * 2], pcm_de[..n3 as usize * 2]);
+            assert_eq!(mp3nav_frame_set_deemphasis(d, MP3NAV_DEEMPH_AUTO), 0);
         }
     }
 }

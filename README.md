@@ -6,9 +6,12 @@ Licence: MIT OR Apache-2.0.
 
 **Status (2026-12-30):** Plans 1 to 4 are complete, Plan 5 safe-Rust pass 2 (`5f30576`) is verified
 through ARM Gates Run 10 (`ARM GATES PASS`), SPEC 0.8 (`ha-pack-fixes`, 128 KiB first-frame search +
-VBRI tag frames, 94.79% HydrogenAudio score) is on `main`, Plan 6 firmware builds run on the Garmin
-Fuji v4.10 hardware unit (`v45X` / `v45Y`), and the standalone `mp3nav` CLI player lives in
-`crates/mp3nav-play`.
+VBRI tag frames) plus clean-room extensions (Apple `iTunSMPB` gapless, 50/15 µs & CCITT J.17
+de-emphasis with force/off modes, mid-stream initial reservoir underflow muting, optional Stream PLC,
+Frame API `mp3nav_frame_last_crc`, and opt-in caller-allocated sample-exact VBR indexing — **230/230**
+PASS on every non-free-format, non-mp3PRO test in the 240-file HydrogenAudio suite, **96.25%** overall)
+are on `main`, Plan 6 firmware builds run on the Garmin Fuji v4.10 hardware unit (`v45X` / `v45Y`),
+and the standalone `mp3nav` CLI player lives in `crates/mp3nav-play`.
 
 - **Decoder core (`crates/mp3nav-core`):** `#![no_std]`, `#![forbid(unsafe_code)]`, zero floating
   point, zero heap allocation, zero mutable statics, zero dependencies. Decodes MPEG-1, 2 and 2.5
@@ -146,17 +149,28 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
   or memory buffer. A source with `seek` and `tell` is seekable; without them it is forward-only
   (`mp3nav_seek` returns `MP3NAV_ERR_UNSUP`). Any number of streams can be open concurrently, each
   in its own `mem`.
-- **Open:** skips ID3v2 tags, excludes trailing ID3v1 and APEv2 tags, finds the first confirmed frame
+- **Open:** skips ID3v2 tags (scanning unsync-free ID3v2.2/2.3/2.4 `COM`/`COMM` frames for Apple
+  `iTunSMPB` gapless metadata), excludes trailing ID3v1 and APEv2 tags, finds the first confirmed frame
   within 131,072 bytes (SPEC 0.8), and reads Xing/Info + LAME extensions or VBRI tag frames.
 - **Gapless:** with a LAME extension, output starts at decoded sample `D + 529` and (with frame count
-  `F`) ends before `F * spf + 529 - P`. `mp3nav_duration()` is exact (`mp3nav_duration_exact() == 1`)
-  when `F` is present and the file is not concatenated; otherwise estimated from bitrate, or `-1` on
-  forward-only sources without `F`.
-- **Seek:** `mp3nav_seek(s, 0)` restores open state and repeats output exactly. CBR seeks are
-  sample-exact; VBR seeks use the Xing TOC (within 1 frame on fixtures) or mean bitrate. Pre-roll
-  drops starved by the seek reset are not counted in `mp3nav_skipped_frames`.
-- **Damaged input:** dropped frames are skipped and counted (`mp3nav_skipped_frames`); zero bytes
-  between frames are skipped silently; non-zero junk drops the bit reservoir.
+  `F`) ends before `F * spf + 529 - P`. When no LAME tag is present on a non-joined Layer III stream,
+  Apple `iTunSMPB` (`delay + 529`, exact `length`) provides sample-exact gapless trim and exact
+  duration (works on forward-only sources too). `mp3nav_duration()` is exact
+  (`mp3nav_duration_exact() == 1`) when `F`, `iTunSMPB`, or `mp3nav_build_index` is present and the
+  file is not concatenated; otherwise estimated from bitrate, or `-1` on forward-only sources without `F`.
+- **De-emphasis:** supports `50/15 µs` and `CCITT J.17` integer Q30 IIR de-emphasis (zero cost when
+  header emphasis is `0` or reserved `2`). Defaults to `Auto` (`MP3NAV_DEEMPH_AUTO`); callers can force
+  `Off`, `50/15 µs`, or `CCITT J.17` via `mp3nav_set_deemphasis` / `mp3nav_frame_set_deemphasis`.
+- **Seek & opt-in VBR index:** `mp3nav_seek(s, 0)` restores open state and repeats output exactly. CBR
+  seeks are sample-exact; default VBR seeks use the Xing TOC or mean bitrate. For sample-exact seeking
+  on any seekable VBR file (including tagless VBR) with zero heap allocation, pass a caller-allocated
+  `mp3nav_seek_entry[]` buffer to `mp3nav_build_index()` and seek via `mp3nav_seek_indexed()`.
+- **Damaged input & optional PLC:** mid-stream cuts starting with initial Layer III bit-reservoir
+  underflow emit clean silence for the starved leading frames (0 frames lost). Mid-stream dropped frames
+  are skipped and counted (`mp3nav_skipped_frames`); enabling optional packet-loss concealment
+  (`mp3nav_set_plc(s, 1)`, default off) replaces dropped/incompatible/cut frames with a smooth
+  256-sample ramp-down + silence and 128-sample ramp-in on recovery. Zero bytes between frames are
+  skipped silently; non-zero junk drops the bit reservoir.
 - **Run on stack:** `mp3nav_open_onstack`, `mp3nav_read_onstack`, `mp3nav_seek_onstack`, and
   `mp3nav_frame_decode_onstack` run on a caller-supplied private stack (`MP3NAV_ONSTACK_WORDS` = 1,024
   words = 4 KiB) via `run_on_stack(fn, arg, base, words)` (`tools/arm/start.S` provides an ARM
@@ -186,19 +200,24 @@ both host (Layers I–III, whole + 512 B chunked refill, reset/silence, smallbuf
 
 ## Known limitations
 
-- **Frame API:** has no tag parser or look-ahead; false syncs inside an ID3v2 tag with `main_data_begin == 0`
-  can decode as bounded garbage, and Layer III frames with corrupted layer bits can parse as Layer I/II.
-  Use the Stream API when container handling and consecutive-header confirmation are wanted.
+- **Frame API vs Stream API:** the raw Frame API (`mp3nav_frame.h`) has no tag parser or look-ahead;
+  false syncs inside an ID3v2 tag with `main_data_begin == 0` can decode as bounded garbage, and
+  Layer III frames with corrupted layer bits can parse as Layer I/II. Use the **Stream API**
+  (`mp3nav.h`) for files, buffers, and streaming hosts; reserve the Frame API + `compat/pvmp3/` for
+  frame-only hosts that already demux frames externally (e.g. Garmin `pvmp3`, MP4/RTP/MPEG-TS).
 - **Non-zero junk between frames:** drops the bit reservoir so frames referencing prior main data
-  become `Bad` (clean short dropout instead of misaligned audio).
-- **CRC:** protected frames with a failing CRC are still decoded; Rust callers inspect
-  `FrameInfo.crc_ok` (the C `mp3nav_frame_info` has no field for it).
-- **Unsupported legacy/proprietary extensions (intentional, 2026-12-18):** free-format bitrates
-  (bitrate index 0), iTunSMPB Apple gapless tags, de-emphasis flags, mid-stream CRC recovery, and
-  proprietary mp3PRO SBR extension. (Accounts for the remaining 5.2% on the 240-file HydrogenAudio
-  score; MP3Nav-RS scores **94.79%**.)
-- **VBR seeks:** estimated from Xing TOC or mean bitrate (CBR seeks are sample-exact). Forward-only
-  sources cannot seek and have unknown duration unless a Xing/VBRI frame count is present.
+  become `Bad` (clean short dropout instead of misaligned audio); enable `mp3nav_set_plc(s, 1)` on
+  `Stream` for smooth ramp-down/silence/ramp-in concealment instead of omitted samples.
+- **CRC:** protected frames with a failing CRC are still decoded (ruling R26); callers can inspect the
+  status via `FrameInfo.crc_ok`, `Decoder::last_crc()`, or C `mp3nav_frame_last_crc(d)` (`1` = OK,
+  `0` = mismatch, `-1` = unprotected/reset).
+- **Unsupported legacy/proprietary extensions (intentional):** free-format bitrates (bitrate index 0)
+  and proprietary mp3PRO SBR high-band extension. (Accounts for the remaining 3.75% on the 240-file
+  HydrogenAudio matrix: **230/240** at 100% PASS, 2 mp3PRO WARN, 8 free-format FAIL = **96.25%**.)
+- **Default VBR seeks & forward-only sources:** default `mp3nav_seek` estimates VBR offsets from Xing
+  TOC or mean bitrate (use opt-in `mp3nav_build_index` + `mp3nav_seek_indexed` for sample-exact VBR
+  seeking with zero heap allocation). Forward-only sources cannot seek and have unknown duration unless
+  a Xing/VBRI frame count or `iTunSMPB` tag is present.
 - **Hardware cycles:** speed numbers above are Unicorn ARM1176 instruction counts, not real cycles.
   `5f30576` runs smoothly on the Garmin Fuji v4.10 unit (`v45X` / `v45Y`), though worst-case
   320 kbit/s playback during simultaneous map scroll / route recalculation has not yet been stress-tested

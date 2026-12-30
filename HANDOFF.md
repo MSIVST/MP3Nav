@@ -17,9 +17,34 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
   - `safe-window-loop` (`a435140`, merged 2026-12-16)
   - `ha-pack-fixes` (`b85b4c3`, SPEC 0.8: 131,072 B first-frame search + VBRI
     tag frames; HydrogenAudio 240-file Octave score 94.17% → 94.79%; merged on
-    `main` prior to `d85f3eb` / `5f30576`). The user decided on 2026-12-18 to
-    leave out iTunSMPB, free format, emphasis, mid-stream CRC start, and mp3PRO
-    (the remaining 5.2% of the HA score).
+    `main` prior to `d85f3eb` / `5f30576`).
+  - **2026-12-30 clean-room extensions (on `main`):**
+    - Apple `iTunSMPB` gapless tags (`ID3v2.2 COM` / `v2.3 & v2.4 COMM`,
+      ISO-8859-1 / UTF-8 / UTF-16LE/BE, bounded frame walk skipping large
+      frames via `Window::skip`; LAME tag takes precedence).
+    - De-emphasis (`50/15 µs` IEC 60908 & `CCITT J.17` ITU-T Rec. J.17 matched-z
+      Q30 first-order IIR, zero cost on normal `emphasis == 0` / reserved `2`
+      streams) with `DeemphasisMode::{Auto, Off, Force5015, ForceJ17}` in Rust,
+      C ABI (`mp3nav_set_deemphasis` / `mp3nav_frame_set_deemphasis`), and CLI
+      (`--deemphasis <auto|off|5015|j17>`).
+    - Mid-stream initial bit-reservoir underflow muting on `Stream` (emits
+      clean silence for initial starved Layer III frames, 0 frames lost;
+      Frame API retains SPEC 6 `Bad`).
+    - Frame API CRC status accessor (`Decoder::last_crc()` / C ABI
+      `mp3nav_frame_last_crc`, backward-compatible without altering
+      `mp3nav_frame_info`).
+    - Optional Packet-Loss Concealment (`Stream::set_plc` / C ABI
+      `mp3nav_set_plc` / CLI `--plc`, default OFF): 256-sample shift ramp-down,
+      silence on consecutive drops, 128-sample ramp-in on recovery.
+    - Opt-in caller-allocated VBR frame index (`SeekEntry`,
+      `Stream::build_index` / `Stream::seek_indexed`, C ABI
+      `mp3nav_build_index` / `mp3nav_seek_indexed`): zero heap allocation,
+      power-of-2 adaptive stride compaction, exact duration upgrade, and
+      sample-exact VBR seeking.
+    - Only free-format (8 FAILs) and proprietary mp3PRO SBR (2 WARNs) remain
+      intentionally excluded; **230 / 230** non-free-format/non-mp3PRO HA
+      tests PASS (**96.25%** projected overall score, `06_gapless` 100%,
+      `08_header_flags` 100%, `09_stream_damage` 100%, `13_extended` 84.62%).
   - **Remote:** `origin` → `https://github.com/MSIVST/MP3Nav.git` (private,
     pure clean-room Rust MIT/Apache-2.0 history; legacy GPLv2 C baseline
     backed up locally to `C:\.Claude_MP3_Rockbox\mp3nav-legacy-c-gpl-backup.bundle`).
@@ -95,7 +120,39 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
     group reader (`read_sf_group`, shrinking `read_mpeg1_into` in O3 from
     5.5 KB to 780 B); compact `SideBits` shifter in outlined
     `sideinfo::parse`.
-- **Fresh 2026-12-29 full verification sweep (all PASS):**
+- **2026-12-30 post-extension full verification sweep (all PASS):**
+  - `cargo clippy --locked` (`-D warnings`) across `mp3nav-core` (default &
+    `--features work`), `mp3nav-check`, `mp3nav-ffi --tests`, and `mp3nav-play`
+    (0 warnings)
+  - `cargo test --locked --workspace --release` (all tests PASS, including 7
+    new `extensions.rs` tests + new C ABI tests + C11/C++11 `headers_compile`)
+  - `tools/precision.py` (`PRECISION GATE PASS`: L3 worst RMS 0.2900 / max 1;
+    L1/L2 worst RMS 0.2907 / max 1)
+  - `tools/stream_checks.py` (`STREAM GATE PASS`: 67/67 files)
+  - `tools/work_checks.py` with `MP3NAV_HA` (`WORK GATE PASS`: 110 fixtures +
+    16 junk + 239 HA files, worst moved 0.125, 0 PCM diffs)
+  - `tools/malformed_checks.py --ha` (`MALFORMED GATE PASS`: 8,189 malformed +
+    239 HA files; 57,323 + 1,673 oracle checks, 0 failures)
+  - Debug overflow-checked `check_files --both` over all 2,051 minimized fuzz
+    corpus files (`0` failures)
+  - `compat/pvmp3/verify.py` (`ALL PVMP3 COMPAT CHECKS PASS`: host direct
+    22,488 B + onstack 26,584 B + 5/5 ARM1176 panic-free links)
+  - `tools/arm/build_arm.py target/arm --thumb-harness`: **8/8 ARM & Thumb
+    panic-free links** (0 data, 0 bss, 0 libgcc, 0 libc; `O3` frame text 54,024
+    / rodata 13,536, `-s` frame text 48,304 / rodata 13,024; `O3` stream text
+    75,832 / rodata 13,567, `-s` stream text 68,928 / rodata 13,055; T6
+    `Decoder` 22,464 B ≤ 24,576; ARM Unicorn check: 0 unaligned accesses,
+    frame stack 1,232 B, stream onstack private 1,328 B / main 56 B)
+  - `tools/fw/build_blob.py` (fixed to use canonical `crates/mp3nav-ffi/include`
+    directly) + `tools/fw/run_onstack_rs.py` on `fw_all.bin`: **24/24 streams
+    `ONSTACK TEST OK`** (100% bit-identical to `mp3nav_pcm_rs.json`, peak stack
+    direct 1,304 B, private 1,328 B, task 152 B — 0% speed or stack regression)
+  - 240-file HydrogenAudio WAV audit vs 2026-12-18 baseline: all 5 `iTunSMPB`
+    tracks exact length + seamless continuous set (`-24.5 dB`), `emphasis_5015`
+    `+0.94 dB` PASS, `emphasis_ccitt_j17_flag_only` (`dl = -0.08 dB`,
+    `dh = -17.32 dB`) PASS, `starts_mid_stream_reservoir_underflow` &
+    `crc_stream_starting_mid_stream` both `0.0` frames lost / 0 diffs after
+    head PASS; all other 215 decoded WAVs unchanged in length and ≤ 1 LSB.
   - `cargo test --locked --workspace` (0 failures)
   - `cargo clippy --locked` (`-D warnings`) across `mp3nav-core --lib`,
     `mp3nav-check --lib`, `mp3nav-ffi --release`, and `mp3nav-ffi --tests`
