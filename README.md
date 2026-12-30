@@ -1,5 +1,9 @@
 # MP3Nav
 
+<p align="center">
+  <img src="https://i.imgur.com/GyAgAnL.png" alt="Logo" width="400">
+</p>
+
 A fast, memory-safe, zero-dependency MPEG audio decoder (Layers I, II, and III) and standalone CLI
 player written in pure Rust. Dual-licensed under **MIT OR Apache-2.0**.
 
