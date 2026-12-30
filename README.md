@@ -1,32 +1,34 @@
-# MP3Nav-RS
+# MP3Nav
 
-A clean-room MPEG audio decoder in Rust for bare-metal ARM1176 firmware (and portable C/Rust hosts),
-replacing MP3Nav (hardened Rockbox libMAD, GPL) and PacketVideo OpenCORE `pvmp3`. It keeps MP3Nav's
-C interface and includes a reusable drop-in `pvmp3` compatibility shim (`compat/pvmp3/`).
+A clean-room MPEG audio (Layers I, II, III) decoder and CLI player in Rust for bare-metal ARM1176
+firmware and portable C/Rust hosts, replacing PacketVideo OpenCORE `pvmp3` and legacy GPL decoders.
 Licence: MIT OR Apache-2.0.
 
-**Status (2026-12-29):** Plans 1 to 4 are complete, Plan 5 safe-Rust pass 2 (`5f30576`) is verified
+**Status (2026-12-30):** Plans 1 to 4 are complete, Plan 5 safe-Rust pass 2 (`5f30576`) is verified
 through ARM Gates Run 10 (`ARM GATES PASS`), SPEC 0.8 (`ha-pack-fixes`, 128 KiB first-frame search +
-VBRI tag frames, 94.79% HydrogenAudio score) is merged on `main`, and Plan 6 firmware builds run on
-the Garmin Fuji v4.10 hardware unit (`v45X` / `v45Y`).
+VBRI tag frames, 94.79% HydrogenAudio score) is on `main`, Plan 6 firmware builds run on the Garmin
+Fuji v4.10 hardware unit (`v45X` / `v45Y`), and the standalone `mp3nav` CLI player lives in
+`crates/mp3nav-play`.
 
 - **Decoder core (`crates/mp3nav-core`):** `#![no_std]`, `#![forbid(unsafe_code)]`, zero floating
   point, zero heap allocation, zero mutable statics, zero dependencies. Decodes MPEG-1, 2 and 2.5
   Layers I, II and III.
-- **C ABI (`crates/mp3nav-ffi`):** frame API (`mp3nav_rs_frame.h`), stream API (`mp3nav_rs.h`), and
-  run-on-stack wrappers (`mp3nav_rs_onstack.h`). Panic-free ARM1176/Thumb links are proven at every
-  build (`mp3nav_rs_panic_is_reachable` undefined check).
+- **C ABI (`crates/mp3nav-ffi`):** stream API (`mp3nav.h`), frame API (`mp3nav_frame.h`), and
+  run-on-stack wrappers (`mp3nav_onstack.h`), plus `mp3nav_rs*.h` forwarding headers for backward
+  compatibility. Panic-free ARM1176/Thumb links are proven at every build
+  (`mp3nav_rs_panic_is_reachable` undefined check).
 - **Drop-in `pvmp3` shim (`compat/pvmp3/`):** clean-room 4-function C99/C11 adapter
   (`pvmp3_decoderMemRequirements`, `pvmp3_InitDecoder`, `pvmp3_framedecoder`, `pvmp3_resetDecoder`),
   under 1 KiB Thumb / 1.24 KiB ARM (588 B minimal), verified on host x64 and ARM1176 (ARM & Thumb,
   direct & on-stack).
+- **CLI player & decoder (`crates/mp3nav-play` -> `mp3nav`):** zero-dependency desktop player and
+  scriptable CLI decoder with `--info`/`--json`, stdin `-`, raw `s16le` PCM `-s`, WAV export `-w`,
+  plus Windows live WinMM playback, 7 real-time terminal visualizers, drag-and-drop, and `-R/--remote`.
 - **Hardening & fuzzing:** bounded zero-run scan + `Work` invariants (`docs/bounded-work.md`),
   8,189 generated malformed files + 239 HydrogenAudio files passing `malformed_checks.py --ha`,
   24 h WSL libFuzzer+ASan campaign clean on `d4813c5` (35.08M frame / 4.42M stream execs, 0 crashes),
   10 min × 8-worker WSL fuzz clean on `5f30576` (574.8k execs combined, 0 crashes), and 2,178
   minimized corpus files passing debug overflow-checked `check_files --both` (15,246 checks).
-- **Companion desktop CLI player:** `../mp3nav-play` (standalone Windows x64 CLI player over
-  `mp3nav-core` with live playback, interactive/remote control, raw/WAV pipe export, and visualizers).
 
 | Document | Content |
 |---|---|
@@ -34,6 +36,7 @@ the Garmin Fuji v4.10 hardware unit (`v45X` / `v45Y`).
 | `HANDOFF.md` | Current project status, verification ledger, optimization log, and remaining work |
 | `PROVENANCE.md` | Clean-room provenance of every table, algorithm, and tool |
 | `compat/pvmp3/README.md` | Drop-in PacketVideo `pvmp3` C compatibility shim integration guide |
+| `crates/mp3nav-play/README.md` | Standalone `mp3nav` CLI player and decoder guide |
 | `docs/bounded-work.md` | Formal scan/compaction work bounds and invariants |
 | `docs/superpowers/plans/` | Implementation plans 1–6 (Layer III, Layers I–II, Stream API, Hardening, Speed/Size, Firmware) |
 
@@ -116,11 +119,12 @@ hand-scheduled ARMv5E assembly (`unsafe`), intentionally left out unless real ha
 
 ## Stream API
 
-`mp3nav_rs.h` is MP3Nav's `mp3nav.h` (same names, types and values); `mp3nav_rs_onstack.h` is its
-`mp3nav_onstack.h`. SPEC §6.1 is the contract.
+`crates/mp3nav-ffi/include/mp3nav.h` declares the stream API, `mp3nav_frame.h` the frame API, and
+`mp3nav_onstack.h` the run-on-stack variants (`mp3nav_rs.h`, `mp3nav_rs_frame.h`, and
+`mp3nav_rs_onstack.h` remain as forwarding headers). SPEC §6.1 is the contract.
 
 ```c
-#include "mp3nav_rs.h"
+#include "mp3nav.h"
 
 mp3nav_stream *s;
 void *mem = malloc(mp3nav_memsize(MP3NAV_DEFAULT_WINDOW));         /* 8-aligned */
@@ -161,7 +165,7 @@ mp3nav_close(s);                             /* frees nothing: all state is in m
 ## Drop-In `pvmp3` Compatibility Shim (`compat/pvmp3/`)
 
 For legacy hosts built around PacketVideo OpenCORE `pvmp3`, `compat/pvmp3/` provides a standalone,
-clean-room C99/C11 adapter over `mp3nav_rs_frame.h` exposing `tPVMP3DecoderExternal`, `ERROR_CODE`,
+clean-room C99/C11 adapter over `mp3nav_frame.h` exposing `tPVMP3DecoderExternal`, `ERROR_CODE`,
 and the 4 drop-in entry points (`pvmp3_decoderMemRequirements`, `pvmp3_InitDecoder`,
 `pvmp3_framedecoder`, `pvmp3_resetDecoder`):
 
@@ -201,9 +205,11 @@ both host (Layers I–III, whole + 512 B chunked refill, reset/silence, smallbuf
 ## Commands
 
 ```
-cargo test --locked --workspace                  # host unit, integration, FFI, and check tests
+cargo build --locked --release -p mp3nav-play    # standalone `mp3nav` CLI player / decoder
+cargo test --locked --workspace                  # host unit, integration, FFI, check, and player tests
 cargo clippy --locked -p mp3nav-core --lib -- -D warnings
 cargo clippy --locked -p mp3nav-check --lib -- -D warnings
+cargo clippy --locked -p mp3nav-play --all-targets -- -D warnings
 cargo clippy --locked --release -p mp3nav-ffi -- -D warnings
 python -P tools/precision.py                     # host precision gate (T1, T2) vs FFmpeg (L1, L2, L3)
 python -P tools/stream_checks.py                 # host stream gate vs FFmpeg (67 files, Layers I–III)
@@ -217,7 +223,8 @@ python -P tools/arm/replay.py target/arm --require-corpus --ha # full ARM1176 co
 ```
 
 Crates: `mp3nav-core` (`no_std`, `#![forbid(unsafe_code)]` decoder), `mp3nav-ffi` (C ABI staticlib),
-`mp3nav-check` (SPEC §7 test/fuzz oracles). Provenance: `PROVENANCE.md`.
+`mp3nav-check` (SPEC §7 test/fuzz oracles), `mp3nav-play` (standalone `mp3nav` CLI player & decoder).
+Provenance: `PROVENANCE.md`.
 
 ## Fuzzing & Hardening
 

@@ -1,12 +1,12 @@
-# MP3Nav-RS Handoff (2026-12-29)
+# MP3Nav Handoff (2026-12-30)
 
-Clean-room Rust MPEG-audio (Layers I/II/III) decoder replacing MP3Nav (the
-user's hardened Rockbox libMAD, C) and PacketVideo OpenCORE `pvmp3` for
-ARM1176 firmware — specifically the user's Garmin device project
-(`C:\.Claude_Garmin`) — as well as portable C/Rust hosts. Spec:
-`spec/SPEC.md` (v0.8). Plans: `docs/superpowers/plans/` (Plans 1–4 done;
-Plan 5 safe-Rust pass 2 passes all interim gates and sits within 1.2 M/s of
-Helix; Plan 6 firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
+Clean-room Rust MPEG-audio (Layers I/II/III) decoder and standalone CLI player
+for ARM1176 firmware — specifically the user's Garmin device project
+(`C:\.Claude_Garmin`) — and portable C/Rust hosts, superseding the legacy
+C/libMAD GPL prototype and PacketVideo OpenCORE `pvmp3`. Spec: `spec/SPEC.md`
+(v0.8). Plans: `docs/superpowers/plans/` (Plans 1–4 done; Plan 5 safe-Rust
+pass 2 passes all interim gates and sits within 1.2 M/s of Helix; Plan 6
+firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
 
 ## Repos and branches
 
@@ -20,19 +20,25 @@ Helix; Plan 6 firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
     `main` prior to `d85f3eb` / `5f30576`). The user decided on 2026-12-18 to
     leave out iTunSMPB, free format, emphasis, mid-stream CRC start, and mp3PRO
     (the remaining 5.2% of the HA score).
-  - **No remote configured** and no external backup recorded yet.
+  - **Remote:** `origin` → `https://github.com/MSIVST/MP3Nav.git` (private,
+    pure clean-room Rust MIT/Apache-2.0 history; legacy GPLv2 C baseline
+    backed up locally to `C:\.Claude_MP3_Rockbox\mp3nav-legacy-c-gpl-backup.bundle`).
+- **C ABI headers:** canonical `crates/mp3nav-ffi/include/mp3nav.h`,
+  `mp3nav_frame.h`, and `mp3nav_onstack.h`, with `mp3nav_rs*.h` kept as thin
+  forwarding headers so existing Garmin scripts continue working unchanged.
 - **Reusable drop-in `pvmp3` compatibility shim:** `compat/pvmp3/`
   (`pvmp3_compat.h`, `pvmp3_compat.c`, `test_pvmp3_compat.c`, `verify.py`,
   `README.md`). Clean-room C99/C11 adapter exposing `pvmp3_decoderMemRequirements`,
   `pvmp3_InitDecoder`, `pvmp3_framedecoder`, and `pvmp3_resetDecoder` over
-  `mp3nav_rs_frame.h`. Streaming-safe by default (`MP3NAV_PVMP3_DROP_TRUNCATED=0`),
+  `mp3nav_frame.h`. Streaming-safe by default (`MP3NAV_PVMP3_DROP_TRUNCATED=0`),
   frame-exact silence on reservoir-starved headers (`MP3NAV_PVMP3_SILENCE_ON_BAD=1`),
   and optional private-stack trampoline (`MP3NAV_PVMP3_RUN_ON_STACK` /
   `MP3NAV_PVMP3_RUN_ON_STACK_EXTERN`).
-- **Companion desktop CLI player:** `C:\.Claude_MP3_Rockbox\mp3nav-play`
-  (`target\release\mp3nav.exe`), standalone Windows x64 player over `mp3nav-core`
-  with interactive TUI + visualizers, PowerShell/Unicode safety, `-q`/`--info --json`,
-  stdin `-`, `-s` raw PCM / `-w -` WAV pipes, and `-R/--remote` control protocol.
+- **Standalone CLI player & decoder (`crates/mp3nav-play` → `mp3nav`):**
+  zero-dependency executable built on `mp3nav-core` with Windows WinMM live
+  playback, 7 real-time visualizers, PowerShell/Unicode safety, `-R/--remote`
+  control, plus cross-platform `-q`, `--info`/`--json`, stdin `-`, `-s` raw PCM,
+  and `-w` WAV export.
 - C predecessor (reference only — clean-room: do not copy decoder code from
   it): `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter` (MP3Nav C, GPL).
 - Garmin project: `C:\.Claude_Garmin` (firmware RE + own firmware work;

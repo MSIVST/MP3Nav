@@ -1,0 +1,16 @@
+[package]
+name = "mp3nav-play"
+description = "Standalone MPEG audio player and CLI decoder (Layers I/II/III) powered by MP3Nav"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mp3nav"
+path = "src/main.rs"
+
+[dependencies]
+mp3nav-core = { path = "../mp3nav-core" }

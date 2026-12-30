@@ -19,3 +19,10 @@ version = "0.1.0"
 dependencies = [
  "mp3nav-core",
 ]
+
+[[package]]
+name = "mp3nav-play"
+version = "0.1.0"
+dependencies = [
+ "mp3nav-core",
+]
