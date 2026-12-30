@@ -24,11 +24,13 @@ Fuji v4.10 hardware unit (`v45X` / `v45Y`), and the standalone `mp3nav` CLI play
 - **CLI player & decoder (`crates/mp3nav-play` -> `mp3nav`):** zero-dependency desktop player and
   scriptable CLI decoder with `--info`/`--json`, stdin `-`, raw `s16le` PCM `-s`, WAV export `-w`,
   plus Windows live WinMM playback, 7 real-time terminal visualizers, drag-and-drop, and `-R/--remote`.
-- **Hardening & fuzzing:** bounded zero-run scan + `Work` invariants (`docs/bounded-work.md`),
-  8,189 generated malformed files + 239 HydrogenAudio files passing `malformed_checks.py --ha`,
-  24 h WSL libFuzzer+ASan campaign clean on `d4813c5` (35.08M frame / 4.42M stream execs, 0 crashes),
-  10 min × 8-worker WSL fuzz clean on `5f30576` (574.8k execs combined, 0 crashes), and 2,178
-  minimized corpus files passing debug overflow-checked `check_files --both` (15,246 checks).
+- **Hardening, fuzzing & ARM1176 soak:** bounded zero-run scan + `Work` invariants
+  (`docs/bounded-work.md`), 8,189 generated malformed files + 239 HydrogenAudio files passing
+  `malformed_checks.py --ha`, 24 h WSL libFuzzer+ASan campaign clean on `d4813c5` (35.08M frame /
+  4.42M stream execs, 0 crashes), 2 h WSL libFuzzer+ASan campaign clean on `254141f` (`5f30576`
+  decoder: 2,667,968 frame + 693,349 stream execs, 0 crashes / 0 timeouts / 0 OOMs), and full
+  ARM1176 Unicorn replay PASS across all 41,980 runs (2,051 minimized corpus + 8,189 malformed +
+  16 junk + 239 HA files × `O3`/`-s` × frame/stream, 30,440 unaligned-checked, 0 failures).
 
 | Document | Content |
 |---|---|
@@ -243,11 +245,18 @@ tools/fuzz/export.sh <frame|stream>
 ```
 
 - **24 h campaign (`d4813c5`, 4 workers/target):** frame 35,075,326 execs (cov 1,951), stream
-  4,418,167 execs (cov 2,655), 0 crashes / timeouts / OOMs. Minimized corpus: 943 frame + 1,235
-  stream files (`../mp3nav-rs-corpus`), passing full ARM replay across both builds and APIs.
-- **Pass-2 head (`5f30576`, 2026-12-26):** 10 min × 8 workers per target in WSL: frame 469,167 execs
-  (cov 1,792, 0 crashes/OOMs), stream 105,638 execs (cov 2,507, 0 crashes/timeouts/OOMs); all 2,178
-  paired corpus files pass debug overflow-checked `check_files --both` (15,246 checks, 0 failures).
+  4,418,167 execs (cov 2,655), 0 crashes / timeouts / OOMs, passing full ARM replay across both
+  builds and APIs.
+- **Pass-2 / unified head (`5f30576` / `254141f`, 2026-12-30):**
+  - **2 h WSL2 libFuzzer + ASan campaign (6 workers/target):** `frame` 1 h = **2,667,968 execs**
+    (cov 1,792, ft 12,689; 0 crashes / 0 timeouts / 0 OOMs), `stream` 1 h = **693,349 execs**
+    (cov 2,511, ft 16,241; 0 crashes / 0 timeouts / 0 OOMs). Minimized corpus exported to
+    `../mp3nav-rs-corpus`: **850** frame + **1,201** stream files (`2,051` total).
+  - **Full ARM1176 Unicorn replay (`target/arm/replay_254141f.log` + `replay_254141f_rerun.log`):**
+    **41,980 / 41,980 PASS** (`2,051` corpus + `8,189` malformed + `16` junk + `239` HydrogenAudio
+    files × both `O3` and `-s` × both frame and stream APIs; `30,440` unaligned-checked runs,
+    0 unaligned accesses, 0 T7 stack violations, 0 §7 limit breaches, 100% bit-identical PCM /
+    `tell` / post-seek `skipped` vs host).
 - **Malformed & HydrogenAudio gate (`tools/malformed_checks.py --ha`):** 8,189 generated malformed
   files + 239 HydrogenAudio files pass `check_files --both` and `work_dump` at both windows (`4,096`
   and `8,192` B) with three seeks (`MALFORMED GATE PASS`). HA precision vs FFmpeg (207 compared):

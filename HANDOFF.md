@@ -46,10 +46,10 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
   `analysis/mp3_decoder_bench_20261202/README.md` (Helix/minimp3/pvmp3/MP3Nav
   comparison that set the targets).
 - Fuzz corpus (paired, outside repo): `C:\.Claude_MP3_Rockbox\mp3nav-rs-corpus`
-  (943 frame + 1,235 stream minimized files). WSL fuzz clone:
-  `~/mp3nav-rs-fuzz` (at `5f30576`; corpus, artifacts, logs).
+  (850 frame + 1,201 stream freshly minimized files after 2026-12-30 2 h campaign).
+  WSL fuzz clone: `~/mp3nav-rs-fuzz` (at `254141f`; corpus, artifacts, logs).
 
-## Verified state (gates run 10 @ `5f30576` + 2026-12-29 verification sweep)
+## Verified state (gates run 10 @ `5f30576` + 2026-12-30 soak & verification)
 
 - **ARM GATES PASS** (run 10, `target/arm/gates_run10.log`): T3 13.11 (stream
   13.40), T4 15.41 (stream 15.79), T5 19.41 M instr/s (interim gates
@@ -121,15 +121,28 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
     `thumb-direct` 938 B, `arm-onstack` 1,262 B, `thumb-onstack` 966 B,
     `arm-minimal` 588 B; 0 data, 0 bss; `_Static_assert`-verified 32-bit
     `tPVMP3DecoderExternal` ABI layout).
-- Fuzzing on `5f30576` (2026-12-26, WSL `~/mp3nav-rs-fuzz`, 8 workers):
-  `frame` 10 min (469,167 execs, cov 1,792, ft 12,611, corp 893, 0 crashes,
-  0 OOMs; 1 transient timeout under parallel CPU load replayed in 22 ms),
-  `stream` 10 min (105,638 execs, cov 2,507, ft 16,124, corp 1,288,
-  0 crashes, 0 timeouts, 0 OOMs). The earlier 24 h fuzz campaign (frame
-  35.08M execs, stream 4.42M, 0 crashes) ran on `d4813c5`.
-- ARM replay PASS on final corpus (`d4813c5`; full 4+ hour replay not yet
-  re-run on `5f30576`). Panic-free ARM link is proven by
-  `tools/arm/build_arm.py` on every build.
+- **2026-12-30 2 h WSL2 libFuzzer + ASan campaign on `254141f` (`5f30576`
+  decoder, `~/mp3nav-rs-fuzz`, 6 workers/target):**
+  - `frame` 1 h (`logs/frame-20261230T104319Z.log`): **2,667,968 execs**,
+    cov 1,792, ft 12,689, corp 885 — **0 crashes, 0 timeouts, 0 OOMs, 0
+    artifacts**. Exported minimized corpus: 850 files (`12,663` ft).
+  - `stream` 1 h (`logs/stream-20261230T114350Z.log`): **693,349 execs**,
+    cov 2,511, ft 16,241, corp 1,306 — **0 crashes, 0 timeouts, 0 OOMs, 0
+    artifacts**. Exported minimized corpus: 1,201 files (`16,230` ft).
+  - Earlier runs: 10 min × 8 workers on `5f30576` (574.8k execs, 0 crashes)
+    and 24 h campaign on `d4813c5` (35.08M frame / 4.42M stream, 0 crashes).
+- **2026-12-30 full ARM1176 Unicorn replay PASS on `254141f` / `5f30576`**
+  (`target/arm/replay_254141f.log` + `target/arm/replay_254141f_rerun.log`):
+  **41,980 / 41,980 runs PASS** across both `O3` and `-s` and both Frame &
+  Stream APIs (`corpus` 2,051/2,051 × 4, `malformed` 8,189/8,189 × 4,
+  `junk` 16/16 × 4, `ha` 239/239 × 4; 30,440 unaligned-checked runs, 0
+  unaligned accesses, 0 T7 stack violations, 0 §7 limit breaches, 100%
+  bit-identical PCM / `tell` / post-seek `skipped` vs host). Note: in the
+  initial 10-worker run while WSL2 still held VM RAM, `corpus O3 stream` and
+  1 file of `malformed -s stream` hit Win32 Error 1455 (commit limit); after
+  `wsl --shutdown`, `target/arm/rerun_254141f.py` (6 workers) passed all
+  2,051/2,051 `corpus O3 stream` + 1/1 missed malformed file cleanly.
+  Panic-free ARM link is proven by `tools/arm/build_arm.py` on every build.
 - Precision: worst RMS 0.2900 LSB vs FFmpeg float (16-bit rounding floor is
   0.289). The C MP3Nav had a 1–3 LSB synthesis error (Rockbox `costab12`
   typo + 14-bit ARMv5E window); ours does not — see bench README.
@@ -163,10 +176,6 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
   "Seems to work greeat on the garmin Unit." Previous builds (`v45S`, `v45T`,
   `v45U`, `v45X`) remain in `RELEASE_CANDIDATES\`; roll back with `v45T` if
   ever needed. Hardware cycles on the unit were never measured.
-- **Not rerun on `5f30576` yet:** the 4+ hour full `tools/arm/replay.py`
-  across all 10,600+ corpus/malformed/HA files and a 24 h WSL fuzz campaign
-  (both passed on `d4813c5`; `5f30576` passed Gates Run 10 + 10-min × 8-worker
-  WSL fuzz + debug overflow-checked corpus + 8,189 malformed + 239 HA).
 - **Not reported yet:** a 320 kbit/s MP3 while scrolling the map or
   recalculating a route, the heaviest hardware load.
 
@@ -238,11 +247,9 @@ opt-level "z" (breaks panic link).
    `ldmia`/`smlawb`/`smlawt`/`qadd` in `Synth::slot` would recover ~1.0–1.5
    M/s, at the cost of `unsafe`. Left out by user choice; take up only if the
    unit stutters.
-4. **Optional pre-1.0 long soak on `5f30576`:** full 4+ hour ARM replay
-   (`python -P tools/arm/replay.py target/arm --require-corpus --ha --workers 12`)
-   and/or a fresh 24 h WSL fuzz campaign (`tools/fuzz/run.sh HEAD frame|stream 43200 4`).
-5. **Backup / remote:** user chooses where to push or mirror `mp3nav-rs`
-   (currently local-only, no remote configured).
+4. **Official `v1.0.0` release / tag (user decision):** `origin` is live on
+   `https://github.com/MSIVST/MP3Nav` (private, 0 releases yet); tag and
+   publish whenever ready (after optional hardware 320 kbps + map-scroll check).
 
 ## Environment and commands
 
