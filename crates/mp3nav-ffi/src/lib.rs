@@ -228,6 +228,7 @@ unsafe extern "C" {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
+    // SAFETY: intentionally undefined link-time proof symbol; any reachable panic fails the link.
     unsafe { mp3nav_rs_panic_is_reachable() }
 }
 
