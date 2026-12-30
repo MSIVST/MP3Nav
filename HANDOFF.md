@@ -1,31 +1,38 @@
-# MP3Nav-RS Handoff (2026-12-26)
+# MP3Nav-RS Handoff (2026-12-29)
 
 Clean-room Rust MPEG-audio (Layers I/II/III) decoder replacing MP3Nav (the
-user's hardened Rockbox libMAD, C) for ARM1176 firmware — specifically the
-user's Garmin device project (`C:\.Claude_Garmin`). Spec: `spec/SPEC.md`
-(v0.7). Plans: `docs/superpowers/plans/` (Plans 1–4 done; Plan 5 speed/size
-passes the interim gates, final targets not met; Plan 6 firmware: plays on the
-unit, worst-case load not reported — see below).
+user's hardened Rockbox libMAD, C) and PacketVideo OpenCORE `pvmp3` for
+ARM1176 firmware — specifically the user's Garmin device project
+(`C:\.Claude_Garmin`) — as well as portable C/Rust hosts. Spec:
+`spec/SPEC.md` (v0.8). Plans: `docs/superpowers/plans/` (Plans 1–4 done;
+Plan 5 safe-Rust pass 2 passes all interim gates and sits within 1.2 M/s of
+Helix; Plan 6 firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
 
 ## Repos and branches
 
-- **Branch `ha-pack-fixes`** (2026-12-18, from `main` at `8d2fbeb`): SPEC 0.8, a
-  first-frame search limit of 131,072 bytes (was 65,536) and VBRI tag frames.
-  Stream API only; the frame-API code (the unit's) is unchanged. HydrogenAudio
-  pack, 240 files scored with the site's Octave scripts
-  (`C:\.Claude_MP3_Rockbox\ha_score_20261218`): 94.17% → 94.79%, and no other
-  test changed. The user decided on 2026-12-18 to leave out iTunSMPB, free
-  format, emphasis, the CRC mid-stream start and mp3PRO; that is the rest of
-  the 5.2 points lost.
-- **Branch `safe-window-loop`** (2026-12-15, from `main` at `337bc11`): the
-  synthesis window in 32-bit sums with one-cycle multiplies, safe Rust (plan 5
-  workstream 9). All gates pass; merged into `main` on 2026-12-16 at
-  `a435140`, and on the unit in firmware v45U.
-- **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`. Plans 1–5
-  were merged into it on 2026-12-15 (fast-forward, `c8c9c5e` → `dcf45fb`, 153
-  commits). The `plan1-…` to `plan5-speed-size` branches still exist and hold
-  nothing that `main` lacks. **No remote**, and no
-  other backup is recorded.
+- **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`.
+  **All feature branches are merged into `main`** (`git branch --no-merged main`
+  is empty):
+  - `plan1-layer3-frame-decoder` through `plan5-speed-size` (merged 2026-12-15)
+  - `safe-window-loop` (`a435140`, merged 2026-12-16)
+  - `ha-pack-fixes` (`b85b4c3`, SPEC 0.8: 131,072 B first-frame search + VBRI
+    tag frames; HydrogenAudio 240-file Octave score 94.17% → 94.79%; merged on
+    `main` prior to `d85f3eb` / `5f30576`). The user decided on 2026-12-18 to
+    leave out iTunSMPB, free format, emphasis, mid-stream CRC start, and mp3PRO
+    (the remaining 5.2% of the HA score).
+  - **No remote configured** and no external backup recorded yet.
+- **Reusable drop-in `pvmp3` compatibility shim:** `compat/pvmp3/`
+  (`pvmp3_compat.h`, `pvmp3_compat.c`, `test_pvmp3_compat.c`, `verify.py`,
+  `README.md`). Clean-room C99/C11 adapter exposing `pvmp3_decoderMemRequirements`,
+  `pvmp3_InitDecoder`, `pvmp3_framedecoder`, and `pvmp3_resetDecoder` over
+  `mp3nav_rs_frame.h`. Streaming-safe by default (`MP3NAV_PVMP3_DROP_TRUNCATED=0`),
+  frame-exact silence on reservoir-starved headers (`MP3NAV_PVMP3_SILENCE_ON_BAD=1`),
+  and optional private-stack trampoline (`MP3NAV_PVMP3_RUN_ON_STACK` /
+  `MP3NAV_PVMP3_RUN_ON_STACK_EXTERN`).
+- **Companion desktop CLI player:** `C:\.Claude_MP3_Rockbox\mp3nav-play`
+  (`target\release\mp3nav.exe`), standalone Windows x64 player over `mp3nav-core`
+  with interactive TUI + visualizers, PowerShell/Unicode safety, `-q`/`--info --json`,
+  stdin `-`, `-s` raw PCM / `-w -` WAV pipes, and `-R/--remote` control protocol.
 - C predecessor (reference only — clean-room: do not copy decoder code from
   it): `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter` (MP3Nav C, GPL).
 - Garmin project: `C:\.Claude_Garmin` (firmware RE + own firmware work;
@@ -34,9 +41,9 @@ unit, worst-case load not reported — see below).
   comparison that set the targets).
 - Fuzz corpus (paired, outside repo): `C:\.Claude_MP3_Rockbox\mp3nav-rs-corpus`
   (943 frame + 1,235 stream minimized files). WSL fuzz clone:
-  `~/mp3nav-rs-fuzz` (corpus, artifacts, logs; target/ was mostly cleaned).
+  `~/mp3nav-rs-fuzz` (at `5f30576`; corpus, artifacts, logs).
 
-## Verified state (gates run 10, 2026-12-26: safe-Rust speed/size pass 2 at `5f30576`)
+## Verified state (gates run 10 @ `5f30576` + 2026-12-29 verification sweep)
 
 - **ARM GATES PASS** (run 10, `target/arm/gates_run10.log`): T3 13.11 (stream
   13.40), T4 15.41 (stream 15.79), T5 19.41 M instr/s (interim gates
@@ -51,9 +58,10 @@ unit, worst-case load not reported — see below).
   rodata 12,808), stream 75,731 B (text 62,912, rodata 12,819) vs final
   40,960. O3 size: frame 65,848 B (text 52,528, rodata 13,320; run 9 was
   67,920 B, run 8 was 72,148 B), stream 82,435 B (text 69,104, rodata
-  13,331; run 9 was 89,543 B). T6 state 22,440 B ≤ 24,576. T1/T2 precision:
-  worst RMS 0.2900 LSB (L3) / 0.2907 LSB (L12), max 0.74 / 0.82 LSB — at
-  the Annex A floor (minimp3-class).
+  13,331; run 9 was 89,543 B). T6 state 22,440 B ≤ 24,576; stream
+  `mp3nav_memsize(8192)` = 36,352 B ≤ 38,312. T1/T2 precision: worst RMS
+  0.2900 LSB (L3) / 0.2907 LSB (L12), max 0.74 / 0.82 LSB — at the Annex A
+  floor (minimp3-class).
 - Safe-Rust optimizations in `5f30576` (on top of `d85f3eb`;
   `#![forbid(unsafe_code)]`, panic-free ARM/Thumb links, 100% bit-identical
   PCM):
@@ -81,26 +89,46 @@ unit, worst-case load not reported — see below).
     group reader (`read_sf_group`, shrinking `read_mpeg1_into` in O3 from
     5.5 KB to 780 B); compact `SideBits` shifter in outlined
     `sideinfo::parse`.
-- Host gates: `cargo test --locked --workspace` (all passed), `cargo clippy
-  --locked -p mp3nav-core --lib -- -D warnings`, `-p mp3nav-check --lib --
-  -D warnings`, `tools/precision.py`, `tools/stream_checks.py` (67 files),
-  `tools/work_checks.py`, `tools/malformed_checks.py` (8,189 files), and
-  paired fuzz corpus + junk set through debug/overflow-checked
-  `check_files --both` (2,194 files, 15,358 checks, 0 failures) all PASS.
+- **Fresh 2026-12-29 full verification sweep (all PASS):**
+  - `cargo test --locked --workspace` (0 failures)
+  - `cargo clippy --locked` (`-D warnings`) across `mp3nav-core --lib`,
+    `mp3nav-check --lib`, `mp3nav-ffi --release`, and `mp3nav-ffi --tests`
+    (0 warnings)
+  - `tools/precision.py` (L3 worst RMS 0.2900 / max 1; L1/L2 worst RMS 0.2907 / max 1)
+  - `tools/stream_checks.py` (67 files, `STREAM GATE PASS`)
+  - `tools/work_checks.py` with `MP3NAV_HA` (110 fixtures + 16 junk + 239 HA files,
+    `WORK GATE PASS`)
+  - `tools/malformed_checks.py --ha` (8,189 malformed + 239 HA files,
+    `MALFORMED GATE PASS`; HA median RMS 0.2891 LSB, median max 1 LSB)
+  - `tools/arm/replay.py --selftest` (`1000` prefixes PASS)
+  - Debug/overflow-checked `check_files --both` over all 2,178 paired fuzz
+    corpus files (`15,246` checks, 0 failures)
+  - `tools/arm/build_arm.py target/arm --thumb-harness` (8/8 ARM & Thumb
+    variants panic-free; text/rodata byte-identical to Run 10)
+  - `tools/fw/run_onstack_rs.py` (`24/24` streams `ONSTACK TEST OK`, peak
+    direct 1,304 B, private 1,328 B, task 152 B)
+  - `compat/pvmp3/verify.py`: host direct + on-stack (`593` `run_on_stack`
+    calls) bit-identical PCM across L3 MPEG-1, L3 MPEG-2, L2 MPEG-1, and
+    L1 MPEG-1 (whole-buffer + 512 B chunked refill, reset/silence framing,
+    `OUTPUT_BUFFER_TOO_SMALL`, alignment/null guards, 4 KiB junk forward
+    progress), plus 5/5 ARM1176 panic-free links (`arm-direct` 1,234 B,
+    `thumb-direct` 938 B, `arm-onstack` 1,262 B, `thumb-onstack` 966 B,
+    `arm-minimal` 588 B; 0 data, 0 bss; `_Static_assert`-verified 32-bit
+    `tPVMP3DecoderExternal` ABI layout).
 - Fuzzing on `5f30576` (2026-12-26, WSL `~/mp3nav-rs-fuzz`, 8 workers):
   `frame` 10 min (469,167 execs, cov 1,792, ft 12,611, corp 893, 0 crashes,
   0 OOMs; 1 transient timeout under parallel CPU load replayed in 22 ms),
   `stream` 10 min (105,638 execs, cov 2,507, ft 16,124, corp 1,288,
   0 crashes, 0 timeouts, 0 OOMs). The earlier 24 h fuzz campaign (frame
   35.08M execs, stream 4.42M, 0 crashes) ran on `d4813c5`.
-- ARM replay PASS on final corpus (`d4813c5`; not yet re-run on `5f30576`,
-  takes > 4 h). Panic-free ARM link is proven by `tools/arm/build_arm.py`
-  on every build (undefined `mp3nav_rs_panic_is_reachable` = fail).
+- ARM replay PASS on final corpus (`d4813c5`; full 4+ hour replay not yet
+  re-run on `5f30576`). Panic-free ARM link is proven by
+  `tools/arm/build_arm.py` on every build.
 - Precision: worst RMS 0.2900 LSB vs FFmpeg float (16-bit rounding floor is
   0.289). The C MP3Nav had a 1–3 LSB synthesis error (Rockbox `costab12`
   typo + 14-bit ARMv5E window); ours does not — see bench README.
 
-## Plan 6 (firmware) — on the unit since 2026-12-15
+## Plan 6 (firmware) — running on the unit (`v45X` / `v45Y`)
 
 - `tools/fw/build_blob.py` builds the Garmin harness blob (Thumb harness.c
   from `C:\.Claude_Garmin\scripts\mp3nav_fw\` + `libmp3nav_ffi.a`
@@ -111,30 +139,30 @@ unit, worst-case load not reported — see below).
   across all 24 streams bit-identically to `tools/fw/mp3nav_pcm_rs.json`,
   seeks consistent, stack guards intact, 0 unaligned accesses, peak direct
   stack 1,304 B, private stack 1,328 B of 16 KiB, task stack 152 B of
-  2,048 B (was 1,884 B private in run 9). Rockbox analysis in the Plan 6
-  doc is superseded background.
+  2,048 B (was 1,884 B private in run 9).
 - `tools/fw/harness.bin` is a stream-API test harness and cannot go into the
   firmware: the unit's glue (`C:\.Claude_Garmin\scripts\mp3_v45b\mp3_glue.c`)
   calls the frame API from the slot 0x013ACA60..0x013BFF00 (79,008 B). The blob
   for that is built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with
   the `release` profile; it fits because cold paths and Layer I/II code use
   `#[optimize(size)]`.
-- **Fresh unit blob built from `5f30576` (2026-12-26):**
+- **Unit blob from `5f30576`:**
   `target/fw/blob_5f30576/mp3_blob.bin` (67,400 B, `blob_end 0x013bd1a8`,
   11,608 B headroom below `0x013BFF00`, `BLOB OK (8 checks)`, down 6,192 B
-  from v45U's 73,592 B and 1,984 B from `d85f3eb`'s 69,384 B); not yet
-  flashed onto the unit.
-- **On the unit:** firmware v45U, with the decoder at `a435140` (blob 73,592 B),
-  confirmed by the hash of the file on the card. User report 2026-12-16:
-  "mp3nav-rs seems to work great!". v45U keeps the v45T fix in the firmware's
-  seek handler (about 100 ms of the track start played on resume; not a decoder
-  fault). v45S had the decoder at `01233e8` ("fast and sounds great",
-  2026-12-15). All are in `C:\.Claude_Garmin\RELEASE_CANDIDATES\`; roll back
-  with v45T. Cycles on the unit were never measured.
-- **Not rerun on this decoder:** the 4+ hour ARM replay and the long fuzz runs
-  (the 24 h runs covered `d4813c5`).
+  from v45U's 73,592 B and 1,984 B from `d85f3eb`'s 69,384 B).
+- **On the unit:** packaged into `v410_v45x_mp3nav_rs_20261227` and then
+  `v410_v45y_audio_polish_20261227` (with audio mixer ring alignment, 50%
+  front ducking, smooth fade, and soft-ducking patches) under
+  `C:\.Claude_Garmin\RELEASE_CANDIDATES\`. User report 2026-12-28 on `v45Y`:
+  "Seems to work greeat on the garmin Unit." Previous builds (`v45S`, `v45T`,
+  `v45U`, `v45X`) remain in `RELEASE_CANDIDATES\`; roll back with `v45T` if
+  ever needed. Hardware cycles on the unit were never measured.
+- **Not rerun on `5f30576` yet:** the 4+ hour full `tools/arm/replay.py`
+  across all 10,600+ corpus/malformed/HA files and a 24 h WSL fuzz campaign
+  (both passed on `d4813c5`; `5f30576` passed Gates Run 10 + 10-min × 8-worker
+  WSL fuzz + debug overflow-checked corpus + 8,189 malformed + 239 HA).
 - **Not reported yet:** a 320 kbit/s MP3 while scrolling the map or
-  recalculating a route, the heaviest load.
+  recalculating a route, the heaviest hardware load.
 
 ## Plan 5 optimization ledger (detail in the plan doc's Rejected section)
 
@@ -191,29 +219,24 @@ opt-level "z" (breaks panic link).
 
 ## Remaining work
 
-1. **Worst-case test on the unit** (the user): a 320 kbit/s MP3 while
-   scrolling the map or recalculating a route (optionally packaging
-   `target/fw/blob_5f30576/mp3_blob.bin`, which is ~22% faster and 6.2 KB
-   smaller than v45U's `a435140`). Stutter would mean too little CPU;
-   item 3 is the reserve for that.
-2. **Plan 5 final gates.** Open user decision: chase Helix (`11.9 / 14.1 /
-   16.9`), or accept `13.11 / 15.41 / 19.41 M/s` (`-s`: `13.19 / 15.65 /
-   21.58`) in 100% safe Rust. Polyphase synthesis (`Synth::slot` 40.1% +
-   `dct32` 17.1%) now accounts for 57.2% of total instructions; remaining
-   safe-Rust gains across the rest of the crate are ≤ ~0.15–0.25 M/s, so
-   closing the final ~1.2 M/s gap to Helix requires ARM assembly (item 3).
-3. **Window loop in assembly** (plan 5 workstream 8): `Synth::slot` alone
-   is 4.98 M/s (5.25 M/s with `window_sum_cold_taps`), where LLVM's ARMv6
-   bottom-up scheduler cannot interleave two window outputs without spills;
-   hand-scheduled ARMv5E `ldmia`/`smlawb`/`smlawt`/`qadd` would recover
-   ~1.0–1.5 M/s, but requires `unsafe`. Left out by the user's choice; take
-   it up only if the unit stutters.
-4. **Long fuzz / ARM replay**: 10 min × 8-worker fuzz runs on `5f30576`
-   were clean (574.8k execs combined, 0 crashes); a full 24 h fuzz campaign
-   and the 4+ hour ARM replay remain optional before release.
-5. **Backup or remote**: the user chooses where.
-6. The HA `low_freq_20hz_31hz` outlier is closed: a lag artifact of
-   `compare()`, RMS 0.289 at the true lag (2026-12-15).
+1. **Worst-case test on the unit** (user): a 320 kbit/s MP3 while scrolling
+   the map or recalculating a route on `v45Y` (`5f30576`, ~22% faster and
+   6.2 KB smaller than `v45U`). Stutter would mean too little CPU; item 3 is
+   the reserve for that.
+2. **Plan 5 final gates (decision):** accept `13.11 / 15.41 / 19.41 M/s`
+   (`-s`: `13.19 / 15.65 / 21.58`) in 100% safe Rust, or chase Helix
+   (`11.9 / 14.1 / 16.9`) with ARM assembly. Polyphase synthesis (`Synth::slot`
+   40.1% + `dct32` 17.1%) is 57.2% of instructions; remaining safe-Rust gains
+   are ≤ ~0.25 M/s.
+3. **Window loop in assembly** (reserve only): hand-scheduled ARMv5E
+   `ldmia`/`smlawb`/`smlawt`/`qadd` in `Synth::slot` would recover ~1.0–1.5
+   M/s, at the cost of `unsafe`. Left out by user choice; take up only if the
+   unit stutters.
+4. **Optional pre-1.0 long soak on `5f30576`:** full 4+ hour ARM replay
+   (`python -P tools/arm/replay.py target/arm --require-corpus --ha --workers 12`)
+   and/or a fresh 24 h WSL fuzz campaign (`tools/fuzz/run.sh HEAD frame|stream 43200 4`).
+5. **Backup / remote:** user chooses where to push or mirror `mp3nav-rs`
+   (currently local-only, no remote configured).
 
 ## Environment and commands
 
@@ -222,23 +245,17 @@ opt-level "z" (breaks panic link).
 - Host toolchain pinned 1.101.0 (`rust-toolchain.toml`); ARM builds invoke
   pinned `1.98.0-nightly` (`2026-06-23`). ARM GCC 14.2 rel1 at
   `C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin`.
-- Env for gates: `MP3NAV_MUSIC=C:\Users\kncar\AppData\Local\Temp\claude\5f147874afb657c0\0f5cf055-60ab-42b9-9d1e-551d2f6df066\scratchpad\mp3bench_files`
-  (music excerpts), fixtures default to the starter repo path inside
-  `tools/precision.py`. HA pack path for work_checks/precision HA sections
-  is not in this session's scratchpad (optional sections skip cleanly).
-- Gates: `python -P target/arm/run_gates.py` (scratch driver in
-  `target/arm/`, git-ignored; regenerates all `r_*.json` then runs
-  `tools/arm/gates.py --require-music`; ~50 min, run in background).
-  Quick profile: `python -P target/arm/profile.py mp3nav_rs_O3 <mp3>`
-  (scratch profiler — block-hook PC histogram by symbol; its first arg is
-  the variant, then files).
+- Env for gates: `MP3NAV_HA=C:\.Claude_MP3_Rockbox\ha_pack_20261218\mp3_test_files`;
+  `MP3NAV_MUSIC` points to the 2 music excerpts when present; fixtures default
+  to `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures` inside
+  `tools/precision.py`.
+- Gates: `python -P target/arm/run_gates.py` (scratch driver in `target/arm/`,
+  git-ignored; regenerates `r_*.json` then runs `tools/arm/gates.py --require-music`;
+  ~50 min).
 - ARM build: `python -P tools/arm/build_arm.py target/arm --thumb-harness`
-  (also the panic-link proof). Host tests: `cargo test --locked --workspace`.
-- Commit convention: narrow commits with measurements in the body, ending
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` +
-  `Claude-Session: https://claude.ai/code/session_015k5jny64seVgkR4uB3JLtN`
-  (update the session trailer for a new session; verify full URL — a
-  truncated trailer had to be amended once).
+  (also the panic-link proof).
+- Host tests & shim: `cargo test --locked --workspace` and
+  `python -P compat/pvmp3/verify.py`.
 - WSL fuzz clone at `~/mp3nav-rs-fuzz` (Ubuntu, nightly cargo-fuzz);
   logs in `~/mp3nav-rs-fuzz/logs/`, corpus in `~/mp3nav-rs-fuzz/corpus/`.
   Campaign script: `tools/fuzz/run.sh` in this repo.
