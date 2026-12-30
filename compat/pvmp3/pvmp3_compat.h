@@ -1,6 +1,6 @@
 /*
  * Clean-room PacketVideo OpenCORE pvmp3 drop-in compatibility interface
- * backed by MP3Nav-RS (crates/mp3nav-ffi/include/mp3nav_rs_frame.h).
+ * backed by MP3Nav (crates/mp3nav-ffi/include/mp3nav_frame.h).
  *
  * License: MIT OR Apache-2.0.
  *
@@ -15,7 +15,7 @@
  * Intentional improvements over stock pvmp3:
  *   - Decodes MPEG-1, 2 and 2.5 Layers I, II and III (not Layer III only).
  *   - Annex A rounding precision (~0.290 LSB RMS vs FFmpeg float).
- *   - Immune to 48 kHz short-block scratch overflow; 100% safe-Rust core.
+ *   - 100% safe-Rust core; immune to 48 kHz short-block scratch overflow.
  *   - Guaranteed forward progress on corrupt input (no spin loops).
  *
  * Optional compile-time configuration (define when compiling pvmp3_compat.c):

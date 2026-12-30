@@ -1426,13 +1426,22 @@ int (*q3)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_stream *, long l
 int (*q4)(mp3nav_run_on_stack_fn, void *, unsigned long, mp3nav_frame_dec *, const unsigned char *,
           size_t, size_t *, short *, size_t, mp3nav_frame_info *) = mp3nav_frame_decode_onstack;
 "#;
-        let alone = ["mp3nav_rs.h", "mp3nav_rs_onstack.h", "mp3nav_rs_frame.h"];
-        let all = "#include \"mp3nav_rs_frame.h\"\n#include \"mp3nav_rs.h\"\n#include \"mp3nav_rs_onstack.h\"\n";
+        let alone = [
+            "mp3nav.h",
+            "mp3nav_onstack.h",
+            "mp3nav_frame.h",
+            "mp3nav_rs.h",
+            "mp3nav_rs_onstack.h",
+            "mp3nav_rs_frame.h",
+        ];
+        let all = "#include \"mp3nav_frame.h\"\n#include \"mp3nav.h\"\n#include \"mp3nav_onstack.h\"\n";
+        let all_compat = "#include \"mp3nav_rs_frame.h\"\n#include \"mp3nav_rs.h\"\n#include \"mp3nav_rs_onstack.h\"\n";
         let mut sources: Vec<String> = alone
             .iter()
             .map(|h| format!("#include <stddef.h>\n#include \"{h}\"\n"))
             .collect();
         sources.push(format!("#include <stddef.h>\n{all}{checks}"));
+        sources.push(format!("#include <stddef.h>\n{all_compat}{checks}"));
         let mut checked = 0;
         // (compiler, flags, whether the source may use the C-only checks)
         for (cc, flags, c_only) in [

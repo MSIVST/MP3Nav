@@ -1,7 +1,7 @@
 # PacketVideo `pvmp3` Drop-In Compatibility Shim
 
 Clean-room C99/C11 adapter exposing PacketVideo OpenCORE's 4-function `pvmp3` frame API over
-MP3Nav-RS (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`).
+MP3Nav (`crates/mp3nav-ffi/include/mp3nav_frame.h`).
 
 ## Files
 
@@ -10,7 +10,7 @@ MP3Nav-RS (`crates/mp3nav-ffi/include/mp3nav_rs_frame.h`).
   - `pvmp3_InitDecoder(tPVMP3DecoderExternal *pExt, void *pMem)`
   - `pvmp3_framedecoder(tPVMP3DecoderExternal *pExt, void *pMem)`
   - `pvmp3_resetDecoder(void *pMem)`
-- `pvmp3_compat.c` — zero-heap, zero-static, zero-float implementation wrapping `mp3nav_rs_frame.h`.
+- `pvmp3_compat.c` — zero-heap, zero-static, zero-float implementation wrapping `mp3nav_frame.h`.
 - `test_pvmp3_compat.c` — host verification suite (bit-identical PCM vs `mp3nav_frame_decode` across
   Layers I–III in whole-buffer and 512-byte chunked refill modes, mid-stream reset/silence framing,
   `OUTPUT_BUFFER_TOO_SMALL`, alignment/null guards, and junk forward progress).

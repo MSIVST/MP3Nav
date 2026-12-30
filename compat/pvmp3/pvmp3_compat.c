@@ -1,6 +1,6 @@
 /*
  * Clean-room PacketVideo OpenCORE pvmp3 drop-in compatibility layer over
- * MP3Nav-RS (crates/mp3nav-ffi/include/mp3nav_rs_frame.h).
+ * MP3Nav (crates/mp3nav-ffi/include/mp3nav_frame.h).
  *
  * License: MIT OR Apache-2.0.
  * Zero heap allocation, zero mutable static state, zero floating point.
@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "mp3nav_rs_frame.h"
+#include "mp3nav_frame.h"
 #include "pvmp3_compat.h"
 
 #ifndef MP3NAV_PVMP3_DROP_TRUNCATED

@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mp3nav_rs_frame.h"
+#include "mp3nav_frame.h"
 #include "pvmp3_compat.h"
 
 #ifdef TEST_WITH_RUN_ON_STACK
