@@ -28,7 +28,7 @@ MP3Nav's frame C API, it meets the precision, memory and damaged-input requireme
 ## Global Constraints
 - **Clean room (SPEC §2):**
   - Never open libMAD, Rockbox, MP3Nav `src/` or `vendor/`, Helix, pvmp3, FFmpeg, mpg123, LAME, or
-    `C:\.Claude_MP3_Rockbox\mp3nav-rs-probe` source.
+    `../mp3nav-rs-probe` source.
   - Table sources: PDMP3 @ `2a206a3ada78ec4d13434847f05f50097c60c36a` (Unlicense) and minimp3 @
     `48e3a085f0e1a99446b34614e1e7f17f09dc2e82` (CC0-1.0), fetched by `tools/fetch_refs.py`, or
     computed from ISO formulas.
@@ -42,7 +42,7 @@ MP3Nav's frame C API, it meets the precision, memory and damaged-input requireme
   - Spectral and subband samples: `i32` Q26 (value × 2^26), saturating at `i32::MIN`/`i32::MAX`.
   - PCM: `i16`, round to nearest with halves up, saturating.
 - **Fixtures:**
-  - `MP3NAV_FIXTURES` (default `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures`).
+  - `MP3NAV_FIXTURES` (default `../libmad-arm1176-starter/tests/fixtures`).
   - "Layer III valid fixtures" = `valid/m1_*.mp3`, `valid/m2_*.mp3`, `valid/m25_*.mp3` (not `ff_*`,
     not `l2_*`).
   - Optional music: `MP3NAV_MUSIC` (`music_128k_stereo.mp3`, `music_320k_stereo.mp3`).
@@ -443,7 +443,7 @@ Test: `tests/synth.rs`.
   (`decode_raw IN.mp3 OUT.raw` → interleaved s16le, plus one JSON stats line on stdout:
   `frames`, `bad`, `samples`, `channels`, `rate`)
 - Create: `tools/precision.py`. Copy `reference()` and `compare()` verbatim from
-  `C:\.Claude_Garmin\scripts\mp3_bench\run_bench.py`; the spec author wrote them, and they are
+  `/scripts/mp3_bench/run_bench.py`; the spec author wrote them, and they are
   relicensed here, so add a `PROVENANCE.md` line.
 - Test: `tests/decoder.rs`, `tests/robustness.rs`
 
@@ -501,7 +501,7 @@ Test: `tests/synth.rs`.
 **Files:**
 - Create: `crates/mp3nav-ffi/src/lib.rs`, `crates/mp3nav-ffi/include/mp3nav_rs_frame.h` (the SPEC §6
   declarations, verbatim)
-- Create: `tools/arm/`. Copy these verbatim from `C:\.Claude_Garmin\scripts\mp3_bench\`, and add a
+- Create: `tools/arm/`. Copy these verbatim from `/scripts/mp3_bench\`, and add a
   `PROVENANCE.md` line:
   - `start.S`, `bench.ld`, `bench.h`, `bench_main.c`, `run_bench.py`;
   - `adapt_mp3nav.c`, renamed `adapt_frame_api.c`, with its include changed to `mp3nav_rs_frame.h`.

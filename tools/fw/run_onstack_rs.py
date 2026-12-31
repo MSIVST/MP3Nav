@@ -3,7 +3,10 @@ Records Rust PCM baselines on first run (direct mode), then verifies like the or
 direct == recorded, onstack == direct, seek consistency, stack guards, alignment (env).
 """
 import hashlib, json, os, pathlib, struct, subprocess, sys
-GARMIN_SCRIPTS = pathlib.Path(os.environ.get('MP3NAV_GARMIN', r'C:\.Claude_Garmin')) / 'scripts/mp3nav_fw'
+_garmin_env = os.environ.get('MP3NAV_GARMIN')
+if not _garmin_env:
+    sys.exit('Set MP3NAV_GARMIN to the device firmware project directory')
+GARMIN_SCRIPTS = pathlib.Path(_garmin_env) / 'scripts/mp3nav_fw'
 sys.path.insert(0, str(GARMIN_SCRIPTS))
 import importlib.util
 spec = importlib.util.spec_from_file_location('ros', str(GARMIN_SCRIPTS / 'run_onstack.py'))
@@ -13,7 +16,7 @@ sys.modules['ros'] = ros
 spec.loader.exec_module(ros)
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROOT = pathlib.Path(r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter')
+FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES', str(HERE.parents[2] / 'libmad-arm1176-starter' / 'tests' / 'fixtures')))
 NM = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-nm.exe'
 BASELINES = HERE / 'mp3nav_pcm_rs.json'
 
@@ -26,7 +29,7 @@ def main():
     fw = open(sys.argv[1], 'rb').read()
     if len(fw) != ros.FW_SIZE:
         sys.exit(f'{sys.argv[1]}: {len(fw)} bytes, expected {ros.FW_SIZE}')
-    names = json.loads((ROOT / 'tests/fixtures/mp3nav_pcm.json').read_text())['arm1176-fpm-arm']
+    names = json.loads((FIXTURES / 'mp3nav_pcm.json').read_text())['arm1176-fpm-arm']
     only = sys.argv[2] if len(sys.argv) > 2 else ''
     img = load_img()
     record = {}
@@ -37,7 +40,7 @@ def main():
     for name in sorted(names):
         if only not in name:
             continue
-        mp3 = (ROOT / 'tests/fixtures' / f'{name}.mp3').read_bytes()
+        mp3 = (FIXTURES / f'{name}.mp3').read_bytes()
         d = ros.run(fw, img, mp3, 'direct', 65536)
         if 'error' in d:
             print(f'FAIL {name}: EMULATION ERROR direct {d.get("error")}'); ok = False; continue

@@ -293,10 +293,13 @@ mod tests {
     }
 
     fn fixture(name: &str) -> Vec<u8> {
-        let dir = std::env::var("MP3NAV_FIXTURES").unwrap_or_else(|_| {
-            r"C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures".into()
-        });
-        std::fs::read(std::path::Path::new(&dir).join("valid").join(name)).expect("fixture")
+        let dir = std::env::var_os("MP3NAV_FIXTURES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../libmad-arm1176-starter/tests/fixtures")
+            });
+        std::fs::read(dir.join("valid").join(name)).expect("fixture")
     }
 
     #[test]

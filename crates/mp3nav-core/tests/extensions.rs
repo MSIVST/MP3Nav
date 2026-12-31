@@ -16,10 +16,13 @@ use mp3nav_core::stream::tags::{ItunSmpb, parse_itunsmpb_comm};
 use mp3nav_core::stream::{SeekEntry, Stream, StreamError};
 
 fn fixture(rel: &str) -> Vec<u8> {
-    let dir = std::env::var("MP3NAV_FIXTURES").unwrap_or_else(|_| {
-        r"C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures".into()
-    });
-    std::fs::read(PathBuf::from(dir).join(rel)).expect("fixture")
+    let dir = std::env::var_os("MP3NAV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../libmad-arm1176-starter/tests/fixtures")
+        });
+    std::fs::read(dir.join(rel)).expect("fixture")
 }
 
 struct CustomSrc<'a> {

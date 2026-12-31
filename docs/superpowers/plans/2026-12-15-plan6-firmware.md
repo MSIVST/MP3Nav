@@ -1,7 +1,7 @@
 # MP3Nav-RS Plan 6: Firmware Integration
 
 **Goal (SPEC §9 row 6):** MP3Nav-RS as the MP3 decoder in the Garmin firmware
-(the user's ARM1176 device project at `C:\.Claude_Garmin`), tested on the unit.
+(the user's ARM1176 device project at ``), tested on the unit.
 
 **Status 2026-12-15:** the firmware blob builds and passes the Garmin on-stack
 emulation test (below). Remaining: the on-unit listening/loading test with the

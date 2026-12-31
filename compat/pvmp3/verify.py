@@ -16,7 +16,7 @@ ARM_DIR = ROOT / 'tools' / 'arm'
 ARM_TOOLS = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin'
 FIXTURES = pathlib.Path(os.environ.get(
     'MP3NAV_FIXTURES',
-    r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures',
+    str(ROOT.parent / 'libmad-arm1176-starter' / 'tests' / 'fixtures'),
 ))
 
 

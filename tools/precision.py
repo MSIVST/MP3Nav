@@ -15,7 +15,7 @@ which the aligned and trimmed comparison cannot see, fails. The Layer I/II set m
 gen/ holds `.mp1` and `.mp2` streams and twolame/ one `.mp2` per entry of TWOLAME.
 
 reference() and compare() are copied verbatim from the spec author's
-C:\.Claude_Garmin\scripts\mp3_bench\run_bench.py (relicensed here; PROVENANCE.md).
+$MP3NAV_GARMIN/scripts/mp3_bench/run_bench.py (relicensed here; PROVENANCE.md).
 
 usage: python -P tools/precision.py
 """
@@ -25,7 +25,7 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES',
-                                       r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures'))
+                                       str(ROOT.parent / 'libmad-arm1176-starter' / 'tests' / 'fixtures')))
 MUSIC = ('music_128k_stereo.mp3', 'music_320k_stereo.mp3')
 RMS_GATE, MAX_GATE = 0.31, 2.0
 L12 = ROOT / 'target' / 'l12'

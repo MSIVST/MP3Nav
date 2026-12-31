@@ -727,7 +727,8 @@ mod tests {
     fn fixtures() -> PathBuf {
         match std::env::var_os("MP3NAV_FIXTURES") {
             Some(p) => PathBuf::from(p),
-            None => PathBuf::from(r"C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures"),
+            None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../libmad-arm1176-starter/tests/fixtures"),
         }
     }
 

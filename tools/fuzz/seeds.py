@@ -23,7 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def fixture_root() -> pathlib.Path:
-    raw = os.environ.get('MP3NAV_FIXTURES', r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures')
+    raw = os.environ.get('MP3NAV_FIXTURES', str(ROOT.parent / 'libmad-arm1176-starter' / 'tests' / 'fixtures'))
     if os.name == 'posix' and re.match(r'^[A-Za-z]:', raw):  # a Windows path inside WSL
         raw = '/mnt/' + raw[0].lower() + raw[2:].replace('\\', '/')
     return pathlib.Path(raw)

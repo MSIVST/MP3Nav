@@ -30,7 +30,7 @@ and offset this plan relies on. Also read the stream items of §7 and §8, and �
 ## Global Constraints
 - **Clean room (SPEC §2):**
   - Never open libMAD, Rockbox, MP3Nav `src/`, `vendor/` or its `tests/*.c`/`tests/*.py`, Helix,
-    pvmp3, FFmpeg, mpg123, LAME, twolame or `C:\.Claude_MP3_Rockbox\mp3nav-rs-probe` source.
+    pvmp3, FFmpeg, mpg123, LAME, twolame or `../mp3nav-rs-probe` source.
   - MP3Nav's fixtures and their `manifest.json` files may be read.
   - Every tag layout comes from SPEC §6.1. Add a `PROVENANCE.md` line for each.
 - **Code rules (unchanged):**
@@ -47,7 +47,7 @@ and offset this plan relies on. Also read the stream items of §7 and §8, and �
     check implies the ARM one, because host pointers are larger.
   - T7: ≤ 2,048 B of stack in every stream call (open, read, seek) on ARM, in both profiles.
 - **Branch:** `plan3-stream-api`, stacked on `plan2-layers-1-2` (not merged).
-- **Fixtures:** `MP3NAV_FIXTURES` (default `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures`):
+- **Fixtures:** `MP3NAV_FIXTURES` (default `../libmad-arm1176-starter/tests/fixtures`):
   - "valid" = `valid/*.mp3` except `ff_*` (16 files);
   - "container" = `container/*.mp3` (8 files), with `ffmpeg_samples` in `container/manifest.json`;
   - "stream" = `stream/lame_cbr128_crc.mp3`, with `stream/manifest.json`;

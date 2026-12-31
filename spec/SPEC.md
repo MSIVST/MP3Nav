@@ -20,7 +20,7 @@ targets for precision, speed and memory.
 
 ## 1. Targets
 All numbers are measured in emulation on ARM1176 (Unicorn, CPU model ARM1176), with the benchmark
-method of `C:\.Claude_Garmin\analysis\mp3_decoder_bench_20261202` (instruction counts, not cycles).
+method of `/analysis/mp3_decoder_bench_20261202` (instruction counts, not cycles).
 The reference column gives the decoder that sets each target.
 
 | # | Target | Final gate | Interim gate, plan 1 | Reference |
@@ -49,10 +49,10 @@ to 16 bits gives.
    - Krister Lagerström's master's thesis on MP3 decoding.
    - This specification.
 2. **Forbidden: do not open or copy** the source of:
-   - libMAD in any form, including Rockbox's copy and `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\vendor`;
+   - libMAD in any form, including Rockbox's copy and `../libmad-arm1176-starter/vendor`;
    - MP3Nav's `src/`;
    - Helix; PacketVideo/OpenCORE pvmp3; FFmpeg/libav; mpg123; LAME;
-   - `C:\.Claude_MP3_Rockbox\mp3nav-rs-probe`, which was written by someone who read libMAD;
+   - `../mp3nav-rs-probe`, which was written by someone who read libMAD;
    - the scratch folders holding those sources.
 3. **Allowed as black boxes:** running FFmpeg, MP3Nav or any decoder binary and comparing outputs.
    Reading MP3Nav's test fixtures (MP3 files) and its fixture manifests.
@@ -599,12 +599,12 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
 
 ## 8. Verification
 - **Fixtures:**
-  - `MP3NAV_FIXTURES` (default `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures`):
+  - `MP3NAV_FIXTURES` (default `../libmad-arm1176-starter/tests/fixtures`):
     `valid/` (except `ff_*`, which are free format), `container/`, `malformed/`, `fuzz/`, `cve/`.
   - Music excerpts in `MP3NAV_MUSIC`, optional, never committed: `music_128k_stereo.mp3` and
     `music_320k_stereo.mp3`.
   - The HydrogenAudio pack in `MP3NAV_HA`, optional, never committed
-    (`C:\.Claude_MP3_Rockbox\mp3_test_files`).
+    (``).
 - **Reference decoder:** FFmpeg's float decoders (`-c:a mp3float`, `mp2float`, `mp1float`, output
   `f32le`), as a black box.
   - The decoder's output and FFmpeg's are aligned by cross-correlation (lag within ±4,608).
@@ -640,7 +640,7 @@ int mp3nav_seek_onstack(mp3nav_run_on_stack_fn ros, void *stack, unsigned long s
   - the HydrogenAudio pack, when present.
   Each must show no fault and no unaligned access, T7, every call within §7's instruction bound, and
   PCM equal to the host's.
-- **ARM checks:** the Unicorn harness copied from `C:\.Claude_Garmin\scripts\mp3_bench` (our own code,
+- **ARM checks:** the Unicorn harness copied from `/scripts/mp3_bench` (our own code,
   relicensed here). It measures instructions per frame, stack (painted), state size and unaligned
   accesses, and tests a Thumb caller.
 

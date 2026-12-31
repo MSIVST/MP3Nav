@@ -20,7 +20,8 @@ usage: python -P tools/arm/make_junk.py OUT_DIR
 """
 import os, pathlib, re, sys
 
-FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES', r'C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures'))
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURES = pathlib.Path(os.environ.get('MP3NAV_FIXTURES', str(ROOT.parent / 'libmad-arm1176-starter' / 'tests' / 'fixtures')))
 SHORT = 512 * 1024
 LENGTHS = {'512k': SHORT, '2m': 4 * SHORT}
 KINDS = ('ffmdb', 'ff', 'zero', 'd1', 'd2', 'rescan', 'alt', 'desc')

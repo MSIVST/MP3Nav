@@ -33,7 +33,7 @@ both APIs for 24 h, and replay everything the tools find on ARM.
   - libMAD, including Rockbox and `libmad-arm1176-starter/vendor`;
   - MP3Nav's `src/`, `tests/*.c` or `tests/*.py`;
   - the source of Helix, pvmp3, FFmpeg, mpg123, LAME or twolame;
-  - `C:\.Claude_MP3_Rockbox\mp3nav-rs-probe`.
+  - `../mp3nav-rs-probe`.
 
   MP3Nav's fixtures, its manifests and its `include/*.h` may be read.
 - **`mp3nav-core`** stays `no_std`, adds no dependency, and adds no `unsafe`.
@@ -62,10 +62,10 @@ both APIs for 24 h, and replay everything the tools find on ARM.
     "nested virtualization" warning.
   - The fuzz build lives in a WSL-side clone, `~/mp3nav-rs-fuzz`, never on `/mnt/c`.
 - **Paths:**
-  - `MP3NAV_FIXTURES`: default `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures`;
+  - `MP3NAV_FIXTURES`: default `../libmad-arm1176-starter/tests/fixtures`;
   - `MP3NAV_MUSIC`;
-  - `MP3NAV_HA`: `C:\.Claude_MP3_Rockbox\mp3_test_files`;
-  - `MP3NAV_CORPUS`: default `C:\.Claude_MP3_Rockbox\mp3nav-rs-corpus`, outside the repo.
+  - `MP3NAV_HA`: ``;
+  - `MP3NAV_CORPUS`: default `../mp3nav-rs-corpus`, outside the repo.
 - **Every commit ends with this trailer:**
   ```
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -320,7 +320,7 @@ git commit -m "stream: bounded zero-run scan (run table), work counters and thei
     - dependencies `libfuzzer-sys = "0.4"` and `mp3nav-check`;
     - `[profile.release]` with `debug = 1`, `debug-assertions = true` and `overflow-checks = true`.
   - `tools/fuzz/run.sh <commit> <target> <seconds> <workers>` (WSL):
-    1. fetches `<commit>` into `~/mp3nav-rs-fuzz` from `/mnt/c/.Claude_MP3_Rockbox/mp3nav-rs` and
+    1. fetches `<commit>` into `~/mp3nav-rs-fuzz` from `` and
        checks it out;
     2. writes seeds with `python3 -P tools/fuzz/seeds.py`;
     3. runs `cargo +nightly fuzz run -a <target> corpus/<target> seeds/<target> --` with these
@@ -483,7 +483,7 @@ here, and list any more.
 
 - [ ] **Step 4: Run the HydrogenAudio pack**
 
-Run: `MP3NAV_HA=C:\.Claude_MP3_Rockbox\mp3_test_files python -P tools/malformed_checks.py --ha`
+Run: `MP3NAV_HA= python -P tools/malformed_checks.py --ha`
 Expected: every file passes the checks. Report the files over 1 LSB RMS, with their RMS and maximum.
 These are for the controller to judge, not to fix here.
 

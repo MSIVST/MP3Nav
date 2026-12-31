@@ -11,9 +11,9 @@ if [ "$#" -ne 4 ]; then
   exit 2
 fi
 COMMIT=$1 TARGET=$2 SECONDS=$3 WORKERS=$4
-SRC=/mnt/c/.Claude_MP3_Rockbox/mp3nav-rs
+SRC="${MP3NAV_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 DST=$HOME/mp3nav-rs-fuzz
-export MP3NAV_FIXTURES="${MP3NAV_FIXTURES:-/mnt/c/.Claude_MP3_Rockbox/libmad-arm1176-starter/tests/fixtures}"
+export MP3NAV_FIXTURES="${MP3NAV_FIXTURES:-$SRC/../libmad-arm1176-starter/tests/fixtures}"
 
 if [ ! -d "$DST/.git" ]; then
   git clone -q "$SRC" "$DST"

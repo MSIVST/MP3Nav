@@ -2,7 +2,7 @@
 
 Clean-room Rust MPEG-audio (Layers I/II/III) decoder and standalone CLI player
 for ARM1176 firmware — specifically the user's Garmin device project
-(`C:\.Claude_Garmin`) — and portable C/Rust hosts, superseding the legacy
+(``) — and portable C/Rust hosts, superseding the legacy
 C/libMAD GPL prototype and PacketVideo OpenCORE `pvmp3`. Spec: `spec/SPEC.md`
 (v0.8). Plans: `docs/superpowers/plans/` (Plans 1–4 done; Plan 5 safe-Rust
 pass 2 passes all interim gates and sits within 1.2 M/s of Helix; Plan 6
@@ -10,7 +10,7 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
 
 ## Repos and branches
 
-- **This repo:** `C:\.Claude_MP3_Rockbox\mp3nav-rs`, branch `main`.
+- **This repo:** `.`, branch `main`.
   **All feature branches are merged into `main`** (`git branch --no-merged main`
   is empty):
   - `plan1-layer3-frame-decoder` through `plan5-speed-size` (merged 2026-12-15)
@@ -47,7 +47,7 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
       `08_header_flags` 100%, `09_stream_damage` 100%, `13_extended` 84.62%).
   - **Remote:** `origin` → `https://github.com/MSIVST/MP3Nav.git` (private,
     pure clean-room Rust MIT/Apache-2.0 history; legacy GPLv2 C baseline
-    backed up locally to `C:\.Claude_MP3_Rockbox\mp3nav-legacy-c-gpl-backup.bundle`).
+    backed up locally to `../mp3nav-legacy-c-gpl-backup.bundle`).
 - **C ABI headers:** canonical `crates/mp3nav-ffi/include/mp3nav.h`,
   `mp3nav_frame.h`, and `mp3nav_onstack.h`, with `mp3nav_rs*.h` kept as thin
   forwarding headers so existing Garmin scripts continue working unchanged.
@@ -65,12 +65,12 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
   control, plus cross-platform `-q`, `--info`/`--json`, stdin `-`, `-s` raw PCM,
   and `-w` WAV export.
 - C predecessor (reference only — clean-room: do not copy decoder code from
-  it): `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter` (MP3Nav C, GPL).
-- Garmin project: `C:\.Claude_Garmin` (firmware RE + own firmware work;
+  it): `../libmad-arm1176-starter` (MP3Nav C, GPL).
+- Garmin project: `` (firmware RE + own firmware work;
   harness at `scripts/mp3nav_fw/`). Bench study:
   `analysis/mp3_decoder_bench_20261202/README.md` (Helix/minimp3/pvmp3/MP3Nav
   comparison that set the targets).
-- Fuzz corpus (paired, outside repo): `C:\.Claude_MP3_Rockbox\mp3nav-rs-corpus`
+- Fuzz corpus (paired, outside repo): `../mp3nav-rs-corpus`
   (850 frame + 1,201 stream freshly minimized files after 2026-12-30 2 h campaign).
   WSL fuzz clone: `~/mp3nav-rs-fuzz` (at `254141f`; corpus, artifacts, logs).
 
@@ -207,19 +207,19 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
 ## Plan 6 (firmware) — running on the unit (`v45X` / `v45Y`)
 
 - `tools/fw/build_blob.py` builds the Garmin harness blob (Thumb harness.c
-  from `C:\.Claude_Garmin\scripts\mp3nav_fw\` + `libmp3nav_ffi.a`
+  from `\scripts\mp3nav_fw\` + `libmp3nav_ffi.a`
   release-size, linked at 0x60000000): 75,500 B image.
 - `tools/fw/run_onstack_rs.py` runs it under Unicorn against the Fuji v4.10
-  firmware (`C:\.Claude_Garmin\extracted\Files_extracted_with_RGN_Tool\fw_all.bin`,
+  firmware (`/extracted/Files_extracted_with_RGN_Tool/fw_all.bin`,
   exactly 24,359,424 B): **ONSTACK TEST OK** — direct == run-on-stack PCM
   across all 24 streams bit-identically to `tools/fw/mp3nav_pcm_rs.json`,
   seeks consistent, stack guards intact, 0 unaligned accesses, peak direct
   stack 1,304 B, private stack 1,328 B of 16 KiB, task stack 152 B of
   2,048 B (was 1,884 B private in run 9).
 - `tools/fw/harness.bin` is a stream-API test harness and cannot go into the
-  firmware: the unit's glue (`C:\.Claude_Garmin\scripts\mp3_v45b\mp3_glue.c`)
+  firmware: the unit's glue (`/scripts/mp3_v45b/mp3_glue.c`)
   calls the frame API from the slot 0x013ACA60..0x013BFF00 (79,008 B). The blob
-  for that is built by `C:\.Claude_Garmin\scripts\mp3_rs\build_blob_rs.py` with
+  for that is built by `/scripts/mp3_rs/build_blob_rs.py` with
   the `release` profile; it fits because cold paths and Layer I/II code use
   `#[optimize(size)]`.
 - **Unit blob from `5f30576`:**
@@ -229,7 +229,7 @@ firmware: `5f30576` runs on the Garmin unit in `v45X` / `v45Y`).
 - **On the unit:** packaged into `v410_v45x_mp3nav_rs_20261227` and then
   `v410_v45y_audio_polish_20261227` (with audio mixer ring alignment, 50%
   front ducking, smooth fade, and soft-ducking patches) under
-  `C:\.Claude_Garmin\RELEASE_CANDIDATES\`. User report 2026-12-28 on `v45Y`:
+  `\RELEASE_CANDIDATES\`. User report 2026-12-28 on `v45Y`:
   "Seems to work greeat on the garmin Unit." Previous builds (`v45S`, `v45T`,
   `v45U`, `v45X`) remain in `RELEASE_CANDIDATES\`; roll back with `v45T` if
   ever needed. Hardware cycles on the unit were never measured.
@@ -311,13 +311,13 @@ opt-level "z" (breaks panic link).
 ## Environment and commands
 
 - Windows 11, PowerShell. Workdir for most commands:
-  `C:\.Claude_MP3_Rockbox\mp3nav-rs`.
+  `.`.
 - Host toolchain pinned 1.101.0 (`rust-toolchain.toml`); ARM builds invoke
   pinned `1.98.0-nightly` (`2026-06-23`). ARM GCC 14.2 rel1 at
   `C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin`.
-- Env for gates: `MP3NAV_HA=C:\.Claude_MP3_Rockbox\ha_pack_20261218\mp3_test_files`;
+- Env for gates: `MP3NAV_HA=`;
   `MP3NAV_MUSIC` points to the 2 music excerpts when present; fixtures default
-  to `C:\.Claude_MP3_Rockbox\libmad-arm1176-starter\tests\fixtures` inside
+  to `../libmad-arm1176-starter/tests/fixtures` inside
   `tools/precision.py`.
 - Gates: `python -P target/arm/run_gates.py` (scratch driver in `target/arm/`,
   git-ignored; regenerates `r_*.json` then runs `tools/arm/gates.py --require-music`;

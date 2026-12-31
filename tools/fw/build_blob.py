@@ -1,13 +1,16 @@
 """Build the MP3Nav-RS firmware blob: Garmin harness.c + libmp3nav_ffi.a (release-size).
 Paths: this repo is two levels up; the harness sources live in the Garmin project
-(MP3NAV_GARMIN, default C:\\.Claude_Garmin). Outputs harness.o/.elf/.bin next to this script;
+(set MP3NAV_GARMIN to the device project directory). Outputs harness.o/.elf/.bin next to this script;
 run build_arm.py first so target/armv6-none-eabi/release-size/libmp3nav_ffi.a exists.
 """
 import os, pathlib, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 RS = HERE.parent.parent
-GARMIN = pathlib.Path(os.environ.get('MP3NAV_GARMIN', r'C:\.Claude_Garmin'))
+_garmin_env = os.environ.get('MP3NAV_GARMIN')
+if not _garmin_env:
+    sys.exit('Set MP3NAV_GARMIN to the device firmware project directory')
+GARMIN = pathlib.Path(_garmin_env)
 GCC = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-gcc.exe'
 OBJCOPY = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-objcopy.exe'
 NM = r'C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.2 rel1\bin\arm-none-eabi-nm.exe'
